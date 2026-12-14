@@ -31,7 +31,11 @@ use windows::Win32::Security::{
     FreeSid, ACE_FLAGS, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
-use windows::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
+use windows::Win32::Storage::FileSystem::{FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+
+/// What a sandboxed program may do in its work folder: read, write, run and delete, but not change
+/// who may use the folder or who owns it (so Lychnos can always remove it afterwards).
+const WORK_RIGHTS: u32 = FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0 | FILE_GENERIC_EXECUTE.0 | FILE_DELETE_CHILD.0 | 0x0001_0000; // + DELETE
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
     TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -342,7 +346,7 @@ pub fn start(
         allow_sandboxes_to_read(dir).with_context(|| format!("cannot let the sandbox read {}", dir.display()))?;
     }
     let container = new_container().context("cannot create the sandbox")?;
-    grant(work_dir, container.sid, FILE_ALL_ACCESS.0, true).context("cannot prepare the sandbox")?;
+    grant(work_dir, container.sid, WORK_RIGHTS, true).context("cannot prepare the sandbox")?;
 
     let mut cmdline: Vec<u16> = quote(exe.as_os_str());
     for a in args {
@@ -477,7 +481,7 @@ pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout:
     // If the program file can't be granted (e.g. a locked-down install), the start below simply fails.
     let _ = allow_sandboxes_to_run(exe);
     let container = new_container().context("cannot create the sandbox")?;
-    grant(work_dir, container.sid, FILE_ALL_ACCESS.0, true).context("cannot prepare the sandbox")?;
+    grant(work_dir, container.sid, WORK_RIGHTS, true).context("cannot prepare the sandbox")?;
 
     let mut cmdline: Vec<u16> = quote(exe.as_os_str());
     for a in args {

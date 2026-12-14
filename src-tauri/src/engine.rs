@@ -298,13 +298,22 @@ pub fn check_unchanged(paths: &Paths, info: &Installed) -> Result<()> {
         let dir = build_dir(paths, &info.id);
         let record = || -> Result<()> {
             let mut with_files = info.clone();
-            with_files.files = mark_files(&dir).context("The engine's files cannot be checked. Remove it in Setup and install it again.")?;
+            with_files.files = mark_files(&dir).context("its files cannot be read")?;
             // Not being able to write the record is no reason to refuse the engine.
             let _ = serde_json::to_string_pretty(&with_files).map(|text| write_atomic(&dir.join("engine.json"), text.as_bytes()));
             Ok(())
         };
         let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-        return if multi { tokio::task::block_in_place(record) } else { record() };
+        // Once while Lychnos is open, like the check below (if the record could not be written).
+        let key = format!("{}|{}|unrecorded", dir.display(), info.installed_at);
+        if CHECKED.lock().is_ok_and(|c| c.contains(&key)) {
+            return Ok(());
+        }
+        if multi { tokio::task::block_in_place(record) } else { record() }?;
+        if let Ok(mut c) = CHECKED.lock() {
+            c.push(key);
+        }
+        return Ok(());
     }
     let key = format!("{}|{}|{}", build_dir(paths, &info.id).display(), info.installed_at, info.files.len());
     if CHECKED.lock().is_ok_and(|c| c.contains(&key)) {

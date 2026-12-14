@@ -75,6 +75,10 @@ pub struct Server {
     status: Mutex<Status>,
     /// How the engine was last started while Lychnos has been open: in the sandbox, or why not.
     boxed: Mutex<Option<std::result::Result<(), String>>>,
+    /// Set once an engine has run in the sandbox since Lychnos was opened. From then on the engine is
+    /// never started outside it: whatever stops the sandbox from being used could be the doing of a
+    /// model file that took the sandboxed engine over.
+    sandboxed_once: std::sync::atomic::AtomicBool,
     /// Bumped on every start/stop, so an older start that is still waiting gives up.
     run: AtomicU64,
 }
@@ -175,14 +179,26 @@ fn socket_folder(candidates: &[PathBuf]) -> Option<PathBuf> {
 /// At start: removes socket folders that earlier runs left behind (in the data folder, and those of
 /// Lychnos windows that are no longer running in the temporary folder). Links are left alone.
 pub fn clear_run_dirs(paths: &Paths) {
-    let _ = fs::remove_dir_all(run_dir(paths));
-    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else { return };
-    let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    for entry in entries.flatten() {
+    // (folder, the process number its name starts with)
+    let mut found: Vec<(PathBuf, u32)> = Vec::new();
+    let pid_of = |name: &str| name.split('-').next().and_then(|p| p.parse::<u32>().ok());
+    for entry in fs::read_dir(run_dir(paths)).into_iter().flatten().flatten() {
+        if let Some(pid) = pid_of(&entry.file_name().to_string_lossy()) {
+            found.push((entry.path(), pid));
+        }
+    }
+    for entry in fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        let Some(pid) = name.strip_prefix("lychnos-engine-").and_then(|p| p.parse::<u32>().ok()) else { continue };
-        let path = entry.path();
+        if let Some(pid) = name.strip_prefix("lychnos-engine-").and_then(pid_of) {
+            found.push((entry.path(), pid));
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+    for (path, pid) in found {
         if sys.process(sysinfo::Pid::from_u32(pid)).is_none() && path.is_dir() && !crate::paths::is_link(&path) {
             let _ = fs::remove_dir_all(&path);
         }
@@ -261,6 +277,7 @@ impl Server {
             key: Mutex::new(String::new()),
             status: Mutex::new(Status::stopped()),
             boxed: Mutex::new(None),
+            sandboxed_once: std::sync::atomic::AtomicBool::new(false),
             run: AtomicU64::new(0),
         }
     }
@@ -283,7 +300,9 @@ impl Server {
         // A folder of this Lychnos window's own (a second window has its own), emptied for each start:
         // in the data folder, or in the user's temporary folder when the data folder's path is too long
         // for a socket file's address.
-        let own = std::process::id().to_string();
+        // A new folder for every start, so nothing an earlier engine left in its own can be in the way.
+        static STARTS: AtomicU64 = AtomicU64::new(0);
+        let own = format!("{}-{}", std::process::id(), STARTS.fetch_add(1, Ordering::SeqCst));
         let mut places = vec![run_dir(paths).join(&own), std::env::temp_dir().join(format!("lychnos-engine-{own}"))];
         // Test builds only: as if the data folder's path were too long.
         if cfg!(debug_assertions) && std::env::var_os("LYCHNOS_TEST_SOCKET_TEMP").is_some() {
@@ -291,13 +310,6 @@ impl Server {
         }
         let dir = socket_folder(&places)
             .ok_or("the paths of the data folder and of the temporary folder are too long for a socket file")?;
-        if crate::paths::is_link(&dir) {
-            return Err("the engine's work folder is a link".into());
-        }
-        let _ = fs::remove_dir_all(&dir);
-        if dir.exists() {
-            return Err("the engine's work folder from the last run could not be removed yet".into());
-        }
         if let Some(parent) = dir.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -332,6 +344,7 @@ impl Server {
         // No memory cap of its own (the check before loading decides what fits), as before.
         let mut running = crate::sandbox::start(&a.engine.server_exe(), &refs, &a.engine.bin_dir, &readable, dir, 1usize << 44, |name| !is_engine_setting(name), &[("LLAMA_API_KEY", key)])
             .map_err(|e| format!("{e:#}"))?;
+        self.sandboxed_once.store(true, Ordering::SeqCst);
         for mut from in [running.stdout.take(), running.stderr.take()].into_iter().flatten() {
             if let Ok(mut to) = log.try_clone() {
                 std::thread::spawn(move || {
@@ -491,6 +504,9 @@ impl Server {
         *self.boxed.lock().unwrap() = Some(boxed.as_ref().map(|_| ()).map_err(|e| e.clone()));
         let (child, port) = match boxed {
             Ok(started) => started,
+            Err(why) if self.sandboxed_once.load(Ordering::SeqCst) => {
+                bail!("The engine could not be started in the Windows sandbox this time ({why}), and Lychnos does not start it without one after it has run in it. Close Lychnos and open it again.");
+            }
             Err(_) => {
                 let port = free_port()?;
                 let mut cmd = Command::new(a.engine.server_exe());

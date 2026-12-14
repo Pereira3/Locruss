@@ -231,6 +231,15 @@ because it records the design and security decisions behind each feature. Newest
     fails, and folders left in the temporary folder by windows no longer running are removed at start; a
     document's own list of sheets or slides is followed only when it names all of them; an older engine whose
     files cannot be read for the record is refused. Nothing to withhold was found in what is published.
+  - **Review of that last commit (2026-12-14).** One finding, fixed: the engine was still started outside
+    the sandbox whenever the sandbox could not be set up, and a model file that took the sandboxed engine over
+    might have arranged that for the next start (by locking its own work folder). Now: once an engine has run
+    in the sandbox since Lychnos was opened, it is never started outside it (an error is shown instead); every
+    start gets a new work folder; and a sandboxed program can no longer change who may use its work folder.
+    The engine starts outside the sandbox only when the sandbox cannot be used before any model has run in it
+    in that session (the device check fails, the paths are too long, or Windows refuses to set it up). Low
+    ones fixed: leftover socket folders are removed only for windows no longer running, a shorter message for
+    an older engine that cannot be read, and its check runs once per session.
 - **Documentation pass (2026-12-14):** README, ROADMAP, RELEASING, the notices and the Guide were checked line
   by line against the code and brought up to date.
 
