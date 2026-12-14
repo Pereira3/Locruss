@@ -298,13 +298,13 @@ pub fn check_unchanged(paths: &Paths, info: &Installed) -> Result<()> {
         let dir = build_dir(paths, &info.id);
         let record = || -> Result<()> {
             let mut with_files = info.clone();
-            with_files.files = mark_files(&dir)?;
-            write_atomic(&dir.join("engine.json"), serde_json::to_string_pretty(&with_files)?.as_bytes())
+            with_files.files = mark_files(&dir).context("The engine's files cannot be checked. Remove it in Setup and install it again.")?;
+            // Not being able to write the record is no reason to refuse the engine.
+            let _ = serde_json::to_string_pretty(&with_files).map(|text| write_atomic(&dir.join("engine.json"), text.as_bytes()));
+            Ok(())
         };
         let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-        // Not being able to write the record is no reason to refuse the engine.
-        let _ = if multi { tokio::task::block_in_place(record) } else { record() };
-        return Ok(());
+        return if multi { tokio::task::block_in_place(record) } else { record() };
     }
     let key = format!("{}|{}|{}", build_dir(paths, &info.id).display(), info.installed_at, info.files.len());
     if CHECKED.lock().is_ok_and(|c| c.contains(&key)) {
@@ -675,7 +675,15 @@ mod file_tests {
         // An engine installed before files were recorded still loads and is not refused.
         let old: Installed = serde_json::from_str(r#"{"id":"x","version":"b1","binDir":"C:/x","installedAt":"t","devices":[]}"#).unwrap();
         assert!(old.files.is_empty());
-        assert!(check_unchanged(&Paths::new(dir.clone()), &old).is_ok());
+        let paths = Paths::new(dir.clone());
+        let old_dir = build_dir(&paths, "x");
+        fs::create_dir_all(old_dir.join("bin")).unwrap();
+        fs::write(old_dir.join("bin/llama-server.exe"), b"program").unwrap();
+        assert!(check_unchanged(&paths, &old).is_ok());
+        assert!(fs::read_to_string(old_dir.join("engine.json")).unwrap().contains("llama-server.exe"));
+        // One whose files cannot be read for the record is refused.
+        let gone: Installed = serde_json::from_str(r#"{"id":"missing","version":"b1","binDir":"C:/x","installedAt":"t","devices":[]}"#).unwrap();
+        assert!(check_unchanged(&paths, &gone).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

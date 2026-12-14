@@ -75,8 +75,6 @@ pub struct Server {
     status: Mutex<Status>,
     /// How the engine was last started while Lychnos has been open: in the sandbox, or why not.
     boxed: Mutex<Option<std::result::Result<(), String>>>,
-    /// Set when the engine only loaded outside the sandbox: not tried in it again in this session.
-    no_box: std::sync::atomic::AtomicBool,
     /// Bumped on every start/stop, so an older start that is still waiting gives up.
     run: AtomicU64,
 }
@@ -174,6 +172,23 @@ fn socket_folder(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|dir| dir.join(SOCKET_FILE).to_str().is_some_and(|p| p.len() <= 100)).cloned()
 }
 
+/// At start: removes socket folders that earlier runs left behind (in the data folder, and those of
+/// Lychnos windows that are no longer running in the temporary folder). Links are left alone.
+pub fn clear_run_dirs(paths: &Paths) {
+    let _ = fs::remove_dir_all(run_dir(paths));
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else { return };
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(pid) = name.strip_prefix("lychnos-engine-").and_then(|p| p.parse::<u32>().ok()) else { continue };
+        let path = entry.path();
+        if sys.process(sysinfo::Pid::from_u32(pid)).is_none() && path.is_dir() && !crate::paths::is_link(&path) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
 /// Where sandboxed engines keep their socket file (one subfolder per Lychnos window).
 pub fn run_dir(paths: &Paths) -> PathBuf {
     paths.logs().join("engine-run")
@@ -246,7 +261,6 @@ impl Server {
             key: Mutex::new(String::new()),
             status: Mutex::new(Status::stopped()),
             boxed: Mutex::new(None),
-            no_box: std::sync::atomic::AtomicBool::new(false),
             run: AtomicU64::new(0),
         }
     }
@@ -284,9 +298,25 @@ impl Server {
         if dir.exists() {
             return Err("the engine's work folder from the last run could not be removed yet".into());
         }
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // Made new by this call (it fails if something appeared there meanwhile), and not a link.
+        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        if crate::paths::is_link(&dir) {
+            return Err("the engine's work folder is a link".into());
+        }
+        let started = self.start_in(paths, a, args, key, log, &dir).await;
+        if started.is_err() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        started
+    }
+
+    #[cfg(windows)]
+    async fn start_in(&self, paths: &Paths, a: &StartArgs, args: &[std::ffi::OsString], key: &str, log: &fs::File, dir: &Path) -> std::result::Result<(Engine, u16), String> {
         let sock = dir.join(SOCKET_FILE);
-        crate::images::sandbox_works(paths, &a.engine, &dir).await?;
+        crate::images::sandbox_works(paths, &a.engine, dir).await?;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let mut all: Vec<std::ffi::OsString> = args.to_vec();
@@ -300,7 +330,7 @@ impl Server {
             readable.push(p);
         }
         // No memory cap of its own (the check before loading decides what fits), as before.
-        let mut running = crate::sandbox::start(&a.engine.server_exe(), &refs, &a.engine.bin_dir, &readable, &dir, 1usize << 44, |name| !is_engine_setting(name), &[("LLAMA_API_KEY", key)])
+        let mut running = crate::sandbox::start(&a.engine.server_exe(), &refs, &a.engine.bin_dir, &readable, dir, 1usize << 44, |name| !is_engine_setting(name), &[("LLAMA_API_KEY", key)])
             .map_err(|e| format!("{e:#}"))?;
         for mut from in [running.stdout.take(), running.stderr.take()].into_iter().flatten() {
             if let Ok(mut to) = log.try_clone() {
@@ -312,7 +342,7 @@ impl Server {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
         std::thread::spawn(move || relay(listener, sock, flag));
-        Ok((Engine::Boxed { running, relay: stop, dir }, port))
+        Ok((Engine::Boxed { running, relay: stop, dir: dir.to_path_buf() }, port))
     }
 
     /// Base URL of the OpenAI-compatible API and its access key, only when the model is ready.
@@ -393,16 +423,9 @@ impl Server {
     pub async fn start(&self, app: &AppHandle, http: &reqwest::Client, paths: &Paths, args: StartArgs) -> Result<u64> {
         self.kill().await;
         let run = self.run.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut result = self.start_inner(app, http, paths, &args, run, true).await;
-        // An engine that started in the sandbox but did not get as far as answering is tried once
-        // more the ordinary way. If that works, the sandbox is not tried again while Lychnos is open.
-        if result.is_err() && self.run.load(Ordering::SeqCst) == run && matches!(self.last_sandbox(), Some(Ok(()))) {
-            self.kill().await;
-            result = self.start_inner(app, http, paths, &args, run, false).await;
-            if result.is_ok() {
-                self.no_box.store(true, Ordering::SeqCst);
-            }
-        }
+        // An engine that fails after starting in the sandbox is NOT started again outside it: a model
+        // file that made it fail on purpose would otherwise be loaded with the user's own rights.
+        let result = self.start_inner(app, http, paths, &args, run).await;
         if let Err(e) = &result {
             if self.run.load(Ordering::SeqCst) == run {
                 self.kill().await;
@@ -434,7 +457,7 @@ impl Server {
         false
     }
 
-    async fn start_inner(&self, app: &AppHandle, http: &reqwest::Client, paths: &Paths, a: &StartArgs, run: u64, try_sandbox: bool) -> Result<()> {
+    async fn start_inner(&self, app: &AppHandle, http: &reqwest::Client, paths: &Paths, a: &StartArgs, run: u64) -> Result<()> {
         self.set_for_run(app, run, Phase::Starting, "Starting the engine…", a);
         let log_path = log_file(paths);
         let mut log = fs::File::create(&log_path).context("cannot create the engine log")?;
@@ -455,11 +478,7 @@ impl Server {
         // Inside a Windows sandbox with no network whenever the engine works the same in there. It
         // then listens on a socket file, and Lychnos passes connections on from a port of its own.
         #[cfg(windows)]
-        let boxed = if try_sandbox && !self.no_box.load(Ordering::SeqCst) {
-            self.start_boxed(paths, a, &args, &key, &log).await
-        } else {
-            Err("the engine did not load in the sandbox on this PC".to_string())
-        };
+        let boxed = self.start_boxed(paths, a, &args, &key, &log).await;
         #[cfg(not(windows))]
         let boxed: std::result::Result<(Engine, u16), String> = Err("not on this system".into());
         {

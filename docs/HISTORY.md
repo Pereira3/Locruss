@@ -211,8 +211,8 @@ because it records the design and security decisions behind each feature. Newest
     real test files are still read. Not shown: the network device underneath could still be opened directly,
     so this narrows the gap found on 2026-12-09 without proving it closed.
   - **Review of both (2026-12-14):** no high and no security or privacy finding. Fixed from it: an engine that
-    starts in the sandbox but does not get as far as answering is started once more the ordinary way (and the
-    sandbox is then left alone for the session); the sandboxed engine may read its own files and the model's
+    starts in the sandbox but does not get as far as answering was started once more the ordinary way (taken
+    out again the same day, see the last review below); the sandboxed engine may read its own files and the model's
     files only, not the whole models folder; each Lychnos window has its own socket folder; Stop no longer
     waits on a thread the app needs. Left: a failed sandbox check is repeated at each start.
   - **Release build, final code:** chat (answer, Stop part-way, engine stop and start), the real test files
@@ -222,6 +222,15 @@ because it records the design and security decisions behind each feature. Newest
     the data folder's path is too long for the address (100 bytes), the socket file goes into a folder of its
     own in the user's temporary folder. The file reader's sandbox item was taken off the roadmap: what is left
     of it cannot be shown on this PC without the outside-address test.
+  - **Last review before the push (2026-12-14),** of the parts not yet reviewed. One security finding, fixed:
+    the retry outside the sandbox defeated it, because a model file made to crash the sandboxed engine would
+    then have been loaded with the user's own rights. There is no automatic retry any more: when the engine
+    fails after starting in the sandbox, the error is shown. The sandbox is only skipped when the check before
+    the start (same graphics devices inside as outside) fails, which no model file takes part in. Low ones
+    fixed: the socket folder is made new by the start itself and is never a link; it is removed when a start
+    fails, and folders left in the temporary folder by windows no longer running are removed at start; a
+    document's own list of sheets or slides is followed only when it names all of them; an older engine whose
+    files cannot be read for the record is refused. Nothing to withhold was found in what is published.
 - **Documentation pass (2026-12-14):** README, ROADMAP, RELEASING, the notices and the Guide were checked line
   by line against the code and brought up to date.
 

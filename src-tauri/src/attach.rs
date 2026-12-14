@@ -1306,7 +1306,8 @@ fn pptx_text(input: &Path) -> Result<String> {
         bail!("not a PowerPoint presentation");
     }
     // In the order they are shown, when the presentation's own list can be followed.
-    if let Some(listed) = listed_entries(&mut zip, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "ppt", &SLIDE) {
+    let count = slides.len();
+    if let Some(listed) = listed_entries(&mut zip, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "ppt", &SLIDE).filter(|l| l.len() == count) {
         slides = listed.into_iter().map(|(_, path)| (0, path)).collect();
     }
     let mut out = String::new();
@@ -1350,7 +1351,7 @@ fn xlsx_text(input: &Path) -> Result<String> {
     // Each sheet under its own name, in the workbook's order, when its list can be followed (only
     // ordinary worksheets: a list that also names a chart sheet falls back to the file numbering).
     let listed = listed_entries(&mut zip, "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl", &SHEET)
-        .filter(|l| l.iter().all(|(_, path)| path.starts_with("xl/worksheets/")));
+        .filter(|l| l.len() == sheets.len() && l.iter().all(|(_, path)| path.starts_with("xl/worksheets/")));
     let listed_names: Option<Vec<String>> = listed.as_ref().map(|l| l.iter().map(|(label, _)| label.clone()).collect());
     if let Some(l) = listed {
         sheets = l.into_iter().map(|(_, path)| (0, path)).collect();

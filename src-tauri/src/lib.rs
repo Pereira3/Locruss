@@ -130,7 +130,7 @@ fn activate_root(state: &AppState, root: PathBuf) -> anyhow::Result<()> {
         attach::clear_pending(&p);
         images::clear_work(&p);
         engine::recover(&p);
-        let _ = std::fs::remove_dir_all(server::run_dir(&p)); // socket files of earlier runs
+        server::clear_run_dirs(&p); // socket files of earlier runs
         #[cfg(windows)]
         sandbox::remove_leftover_profiles();
         import::clear_unfinished(&p.models());
