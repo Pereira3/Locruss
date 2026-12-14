@@ -94,8 +94,6 @@ See also **Known limitations** at the end.
   check before each image is the main protection. Revisit if Windows offers a better limit.
 
 ## 3. Release follow-ups
-- A model that can see images was tried in the development build only (the release build was checked for
-  attaching and storing images, not for a model reading them; that part is the engine's, the same in both).
 - Windows may keep showing an old icon for pinned/desktop shortcuts after an update (icon cache).
 
 ## 4. Coding coworker (agent mode for a project folder)
