@@ -87,7 +87,7 @@ enum Engine {
     /// In the Windows sandbox, with no network: it listens on a socket file, and `relay` passes
     /// connections on to it from a port Lychnos itself holds on 127.0.0.1.
     #[cfg(windows)]
-    Boxed { running: crate::sandbox::Running, relay: Arc<std::sync::atomic::AtomicBool> },
+    Boxed { running: crate::sandbox::Running, relay: Arc<std::sync::atomic::AtomicBool>, dir: PathBuf },
 }
 
 impl Engine {
@@ -129,10 +129,16 @@ impl Engine {
             }
             // Waits until it is gone (a moment for a large model): not on a thread the app needs.
             #[cfg(windows)]
-            Engine::Boxed { running, relay } => {
+            Engine::Boxed { running, relay, dir } => {
                 relay.store(true, Ordering::SeqCst);
+                let dir = dir.clone();
+                let running = &*running;
+                let end = move || {
+                    running.kill();
+                    let _ = fs::remove_dir_all(&dir); // its socket file
+                };
                 let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-                if multi { tokio::task::block_in_place(|| running.kill()) } else { running.kill() }
+                if multi { tokio::task::block_in_place(end) } else { end() }
             }
         }
     }
@@ -143,7 +149,7 @@ impl Engine {
                 let _ = child.start_kill();
             }
             #[cfg(windows)]
-            Engine::Boxed { running, relay } => {
+            Engine::Boxed { running, relay, .. } => {
                 relay.store(true, Ordering::SeqCst);
                 running.terminate();
             }
@@ -158,6 +164,14 @@ impl Drop for Engine {
             relay.store(true, Ordering::SeqCst); // the sandboxed engine itself ends with its handle
         }
     }
+}
+
+const SOCKET_FILE: &str = "e.sock";
+
+/// The first of these folders in which a socket file's address fits: Windows gives it 108 bytes,
+/// and the path is written in UTF-8 (so letters outside plain English ones count for more).
+fn socket_folder(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|dir| dir.join(SOCKET_FILE).to_str().is_some_and(|p| p.len() <= 100)).cloned()
 }
 
 /// Where sandboxed engines keep their socket file (one subfolder per Lychnos window).
@@ -252,18 +266,26 @@ impl Server {
     /// sandbox can't be used on this PC (the engine is then started the ordinary way).
     #[cfg(windows)]
     async fn start_boxed(&self, paths: &Paths, a: &StartArgs, args: &[std::ffi::OsString], key: &str, log: &fs::File) -> std::result::Result<(Engine, u16), String> {
-        // A folder of this Lychnos window's own (a second window has its own), emptied for each start.
-        let dir = run_dir(paths).join(std::process::id().to_string());
+        // A folder of this Lychnos window's own (a second window has its own), emptied for each start:
+        // in the data folder, or in the user's temporary folder when the data folder's path is too long
+        // for a socket file's address.
+        let own = std::process::id().to_string();
+        let mut places = vec![run_dir(paths).join(&own), std::env::temp_dir().join(format!("lychnos-engine-{own}"))];
+        // Test builds only: as if the data folder's path were too long.
+        if cfg!(debug_assertions) && std::env::var_os("LYCHNOS_TEST_SOCKET_TEMP").is_some() {
+            places.remove(0);
+        }
+        let dir = socket_folder(&places)
+            .ok_or("the paths of the data folder and of the temporary folder are too long for a socket file")?;
+        if crate::paths::is_link(&dir) {
+            return Err("the engine's work folder is a link".into());
+        }
         let _ = fs::remove_dir_all(&dir);
         if dir.exists() {
             return Err("the engine's work folder from the last run could not be removed yet".into());
         }
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let sock = dir.join("e.sock");
-        // The address of a socket file has a fixed, short size.
-        if sock.as_os_str().len() > 100 || !sock.to_string_lossy().is_ascii() {
-            return Err("the data folder's path is too long or has special characters for a socket file".into());
-        }
+        let sock = dir.join(SOCKET_FILE);
         crate::images::sandbox_works(paths, &a.engine, &dir).await?;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -290,7 +312,7 @@ impl Server {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
         std::thread::spawn(move || relay(listener, sock, flag));
-        Ok((Engine::Boxed { running, relay: stop }, port))
+        Ok((Engine::Boxed { running, relay: stop, dir }, port))
     }
 
     /// Base URL of the OpenAI-compatible API and its access key, only when the model is ready.
@@ -755,6 +777,14 @@ mod port_tests {
     fn finds_own_listener() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
+        // A socket file's folder: the first one short enough, counting bytes, not letters.
+        let short = std::path::PathBuf::from(r"C:\Users\João\AppData\Local\LychnosData\logs\engine-run\1234");
+        let long = std::path::PathBuf::from(format!(r"D:\{}\logs\engine-run\1234", "x".repeat(90)));
+        let wide = std::path::PathBuf::from(format!(r"D:\{}\logs\engine-run\1234", "日".repeat(30)));
+        assert_eq!(super::socket_folder(&[short.clone(), long.clone()]), Some(short.clone()));
+        assert_eq!(super::socket_folder(&[long.clone(), short.clone()]), Some(short.clone()));
+        assert_eq!(super::socket_folder(&[wide.clone(), short.clone()]), Some(short));
+        assert_eq!(super::socket_folder(&[long, wide]), None);
         assert!(super::port_is_ours(port, std::process::id()));
         assert!(!super::port_is_ours(port, std::process::id() + 1));
         drop(l);

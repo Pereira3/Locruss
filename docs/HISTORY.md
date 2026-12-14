@@ -214,10 +214,14 @@ because it records the design and security decisions behind each feature. Newest
     starts in the sandbox but does not get as far as answering is started once more the ordinary way (and the
     sandbox is then left alone for the session); the sandboxed engine may read its own files and the model's
     files only, not the whole models folder; each Lychnos window has its own socket folder; Stop no longer
-    waits on a thread the app needs. Left: with a long or non-English data folder path the chat engine runs
-    as before (see ROADMAP); a failed sandbox check is repeated at each start.
+    waits on a thread the app needs. Left: a failed sandbox check is repeated at each start.
   - **Release build, final code:** chat (answer, Stop part-way, engine stop and start), the real test files
     through the file dialog and an image, all with both sandboxes on; the engine process listened on no port.
+  - **Path limit of the chat engine's sandbox, removed (2026-12-14):** a trial showed socket files work in
+    folders with letters outside plain English ones (the address is UTF-8), so that restriction is gone; when
+    the data folder's path is too long for the address (100 bytes), the socket file goes into a folder of its
+    own in the user's temporary folder. The file reader's sandbox item was taken off the roadmap: what is left
+    of it cannot be shown on this PC without the outside-address test.
 - **Documentation pass (2026-12-14):** README, ROADMAP, RELEASING, the notices and the Guide were checked line
   by line against the code and brought up to date.
 

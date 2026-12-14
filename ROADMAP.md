@@ -63,15 +63,6 @@ See also **Known limitations** at the end.
   context.
 
 ## 2. Security follow-ups
-- **The file reader's sandbox on PCs with security software that redirects connections (found 2026-12-09).**
-  On one such PC (typically company PCs), the HTTPS port of three public DNS services answered from inside the
-  sandbox, most likely through a program that redirects them before Windows' check; everything else was refused.
-  Since 2026-12-14 the reader runs in a stricter sandbox (a "less privileged AppContainer") in which Windows'
-  network library does not start, so it cannot make a socket the ordinary way; this was shown locally, with
-  nothing sent. What is not shown: the network device underneath can still be opened by a program that talks to
-  it directly, so whether the redirect is out of reach for a helper that a hostile file has fully taken over is
-  unproven. The developer check that would prove it (`cargo test --lib -- --ignored helper_process`) makes
-  connection attempts to outside addresses, which security software can log; run it only where that is acceptable.
 - **Keeping the image model loaded (`sd-server`) is a security decision, not just speed.** Unlike `sd-cli`
   (which opens no port), the server listens on a local port, has a built-in web page, writes previews to an
   output folder and has download options. It can be given a key file and `127.0.0.1` only, and the chat engine now
@@ -84,9 +75,7 @@ See also **Known limitations** at the end.
   follow Windows' diagnostic settings; web pages can detect that an engine is running on localhost (but can't use
   it).
 - Both engines run in a Windows sandbox with no network where the graphics driver works in it (otherwise they
-  run as before; Setup says which). The chat engine also runs as before when the data folder's path is long or
-  has letters outside plain English ones (a socket file's address is short and limited); a short folder of its
-  own for the socket file would lift that. Re-check the engines' options whenever their version is updated.
+  run as before; Setup says which). Re-check the engines' options whenever their version is updated.
 - An engine installed before 0.1.3 has its files recorded the first time it is used after the update, as they
   are at that moment (it cannot be compared with how it was first installed).
 - The image engine's memory cap only counts its own private memory (not mapped files or shared GPU memory); the
