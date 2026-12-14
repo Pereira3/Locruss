@@ -1221,12 +1221,56 @@ fn numbered_entries(zip: &zip::ZipArchive<fs::File>, prefix: &str) -> Vec<(u32, 
     list
 }
 
+/// The parts of an Office document in the order the document itself gives (the slides of a
+/// presentation as shown, the sheets of a workbook with their names), read from its list
+/// (`main`, where `item` finds each entry's label and relationship id) and its relationships file.
+/// `None` unless every entry is found, exactly once each: then the file numbering is used instead.
+fn listed_entries(zip: &mut zip::ZipArchive<fs::File>, main: &str, rels: &str, folder: &str, item: &regex::Regex) -> Option<Vec<(String, String)>> {
+    static REL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"<Relationship\b([^>]*)>"#).unwrap());
+    static ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\b(Id|Target|TargetMode)="([^"]*)""#).unwrap());
+    let main = zip_entry(zip, main)?;
+    let rels = zip_entry(zip, rels)?;
+    let mut targets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for r in REL.captures_iter(&rels).take(5000) {
+        let attr = |name: &str| ATTR.captures_iter(&r[1]).find(|a| &a[1] == name).map(|a| decode_xml(&a[2]));
+        if attr("TargetMode").is_some_and(|m| m == "External") {
+            continue;
+        }
+        if let (Some(id), Some(target)) = (attr("Id"), attr("Target")) {
+            // Inside the document only: "slides/slide1.xml" or "/ppt/slides/slide1.xml", never "..".
+            let path = match target.strip_prefix('/') {
+                Some(absolute) => absolute.to_string(),
+                None => format!("{folder}/{target}"),
+            };
+            if !path.split('/').any(|part| part == ".." || part.is_empty()) {
+                targets.insert(id, path);
+            }
+        }
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for m in item.captures_iter(&main).take(2000) {
+        let label = m.name("label").map_or(String::new(), |l| decode_xml(l.as_str()).replace(['\n', '\r'], " "));
+        let path = targets.get(&decode_xml(&m["id"]))?.clone();
+        if out.iter().any(|(_, p)| *p == path) || zip.index_for_name(&path).is_none() {
+            return None;
+        }
+        out.push((label, path));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The text of a PowerPoint presentation, slide by slide.
 fn pptx_text(input: &Path) -> Result<String> {
+    static SLIDE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"<p:sldId\b[^>]*?\br:id="(?P<id>[^"]*)""#).unwrap());
     let mut zip = zip::ZipArchive::new(fs::File::open(input)?).context("not a valid PowerPoint presentation")?;
-    let slides = numbered_entries(&zip, "ppt/slides/slide");
+    let mut slides = numbered_entries(&zip, "ppt/slides/slide");
     if slides.is_empty() {
         bail!("not a PowerPoint presentation");
+    }
+    // In the order they are shown, when the presentation's own list can be followed.
+    if let Some(listed) = listed_entries(&mut zip, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "ppt", &SLIDE) {
+        slides = listed.into_iter().map(|(_, path)| (0, path)).collect();
     }
     let mut out = String::new();
     for (i, (_, name)) in slides.iter().enumerate() {
@@ -1259,12 +1303,23 @@ fn pptx_xml_to_text(xml: &str) -> String {
 /// Values are what the file stores: for a formula, its last result. Dates are written out as dates.
 fn xlsx_text(input: &Path) -> Result<String> {
     let mut zip = zip::ZipArchive::new(fs::File::open(input)?).context("not a valid Excel workbook")?;
-    let sheets = numbered_entries(&zip, "xl/worksheets/sheet");
+    static SHEET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"<sheet\b(?:[^>]*?\bname="(?P<label>[^"]*)")[^>]*?\br:id="(?P<id>[^"]*)""#).unwrap()
+    });
+    let mut sheets = numbered_entries(&zip, "xl/worksheets/sheet");
     if sheets.is_empty() {
         bail!("not an Excel workbook");
     }
+    // Each sheet under its own name, in the workbook's order, when its list can be followed (only
+    // ordinary worksheets: a list that also names a chart sheet falls back to the file numbering).
+    let listed = listed_entries(&mut zip, "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl", &SHEET)
+        .filter(|l| l.iter().all(|(_, path)| path.starts_with("xl/worksheets/")));
+    let listed_names: Option<Vec<String>> = listed.as_ref().map(|l| l.iter().map(|(label, _)| label.clone()).collect());
+    if let Some(l) = listed {
+        sheets = l.into_iter().map(|(_, path)| (0, path)).collect();
+    }
     let shared = zip_entry(&mut zip, "xl/sharedStrings.xml").map(|x| xlsx_shared_strings(&x)).unwrap_or_default();
-    let names = zip_entry(&mut zip, "xl/workbook.xml").map(|x| xlsx_sheet_names(&x)).unwrap_or_default();
+    let names = listed_names.unwrap_or_else(|| zip_entry(&mut zip, "xl/workbook.xml").map(|x| xlsx_sheet_names(&x)).unwrap_or_default());
     let dates = zip_entry(&mut zip, "xl/styles.xml").map(|x| xlsx_date_styles(&x)).unwrap_or_default();
     // Workbooks from old Mac versions of Excel count days from 1904, not 1900: 1462 days later.
     let shift = if zip_entry(&mut zip, "xl/workbook.xml").is_some_and(|x| xlsx_counts_from_1904(&x)) { 1462.0 } else { 0.0 };
@@ -1768,6 +1823,29 @@ mod tests {
             ("ppt/slides/_rels/slide2.xml.rels", "<x/>"),
         ]);
         assert_eq!(pptx_text(&deck).unwrap(), "--- Slide 1 ---\nTwo\n--- Slide 2 ---\nTen\n");
+        // Files whose numbering differs from their own order (as other programs than Office write
+        // them): the document's list decides the order and which name belongs to which sheet.
+        let other = make("other.xlsx", &[
+            ("xl/workbook.xml", r#"<workbook><sheets><sheet name="Totals" sheetId="7" r:id="rId2"/><sheet name="Data &amp; more" sheetId="3" r:id="rId1"/></sheets></workbook>"#),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="t" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="t" Target="/xl/worksheets/sheet2.xml"/><Relationship Id="rId3" Type="t" Target="styles.xml"/></Relationships>"#),
+            ("xl/worksheets/sheet1.xml", r#"<worksheet><sheetData><row><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#),
+            ("xl/worksheets/sheet2.xml", r#"<worksheet><sheetData><row><c r="A1"><v>2</v></c></row></sheetData></worksheet>"#),
+        ]);
+        assert_eq!(xlsx_text(&other).unwrap(), "--- Sheet: Totals ---\n2\n--- Sheet: Data & more ---\n1\n");
+        let shown = make("shown.pptx", &[
+            ("ppt/presentation.xml", r#"<p:presentation><p:sldIdLst><p:sldId id="257" r:id="rId3"/><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>"#),
+            ("ppt/_rels/presentation.xml.rels", r#"<Relationships><Relationship Id="rId2" Target="slides/slide1.xml"/><Relationship Id="rId3" Target="slides/slide2.xml"/></Relationships>"#),
+            ("ppt/slides/slide1.xml", "<p:sld><a:p><a:r><a:t>Made first, shown second</a:t></a:r></a:p></p:sld>"),
+            ("ppt/slides/slide2.xml", "<p:sld><a:p><a:r><a:t>Shown first</a:t></a:r></a:p></p:sld>"),
+        ]);
+        assert_eq!(pptx_text(&shown).unwrap(), "--- Slide 1 ---\nShown first\n--- Slide 2 ---\nMade first, shown second\n");
+        // A list pointing outside the document is not followed: the file numbering is used.
+        let odd = make("odd.pptx", &[
+            ("ppt/presentation.xml", r#"<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>"#),
+            ("ppt/_rels/presentation.xml.rels", r#"<Relationships><Relationship Id="rId2" Target="../../elsewhere.xml"/></Relationships>"#),
+            ("ppt/slides/slide1.xml", "<p:sld><a:p><a:r><a:t>Only</a:t></a:r></a:p></p:sld>"),
+        ]);
+        assert_eq!(pptx_text(&odd).unwrap(), "--- Slide 1 ---\nOnly\n");
         // A Word file given as a workbook, and the other way round, is refused, not misread.
         assert!(xlsx_text(&deck).is_err());
         assert!(pptx_text(&book).is_err());

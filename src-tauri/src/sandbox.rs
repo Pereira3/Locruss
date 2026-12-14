@@ -103,13 +103,20 @@ pub fn remove_profile() {
 /// its run ends). Windows keeps a folder per profile, named after it, which is how they are found.
 /// Ones younger than an hour are left: a second Lychnos window may be using them.
 pub fn remove_leftover_profiles() {
+    remove_profiles_older_than(Duration::from_secs(3600), None);
+}
+
+/// `only`: just the profile of that name (for the test, which must not touch the profiles of
+/// sandboxes other tests are running at the same moment).
+fn remove_profiles_older_than(age_limit: Duration, only: Option<&str>) {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
     let Ok(entries) = std::fs::read_dir(Path::new(&local).join("Packages")) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let ours = name.strip_prefix(NAME).and_then(|rest| rest.strip_prefix('.')).is_some_and(|hex| hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()));
-        let old = e.metadata().and_then(|m| m.created()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(3600));
-        if ours && old {
+        // Windows may store the name in lower case.
+        let ours = name.to_lowercase().strip_prefix(&NAME.to_lowercase()).and_then(|rest| rest.strip_prefix('.').map(str::to_string)).is_some_and(|hex| hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()));
+        let old = e.metadata().and_then(|m| m.created()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= age_limit);
+        if ours && old && only.is_none_or(|o| o.eq_ignore_ascii_case(&name)) {
             let wide_name = wide(OsStr::new(&name));
             unsafe {
                 let _ = DeleteAppContainerProfile(PCWSTR(wide_name.as_ptr()));
@@ -540,6 +547,23 @@ pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout:
 
 #[cfg(test)]
 mod tests {
+    /// A profile left behind (as after a crash) is found and removed; no other profile is touched.
+    #[test]
+    fn leftover_profiles_are_removed() {
+        let left = super::new_container().unwrap();
+        let name = String::from_utf16_lossy(&left.name[..left.name.len() - 1]);
+        let folder = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Packages").join(&name);
+        assert!(folder.is_dir(), "{}", folder.display());
+        unsafe {
+            let _ = super::FreeSid(left.sid);
+        }
+        std::mem::forget(left); // as if Lychnos had been killed here
+        super::remove_profiles_older_than(std::time::Duration::from_secs(3600), Some(&name));
+        assert!(folder.is_dir(), "a fresh profile must be left alone");
+        super::remove_profiles_older_than(std::time::Duration::ZERO, Some(&name));
+        assert!(!folder.exists(), "{}", folder.display());
+    }
+
     /// A program started in the sandbox can be read while it runs, gets only the environment it is
     /// allowed, and reports how it ended. (Nothing here uses the network.)
     #[test]

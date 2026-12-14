@@ -22,8 +22,7 @@ See also **Known limitations** at the end.
 
 ### Models and memory
 - Repositories that need a Hugging Face login (gated).
-- Joining a split model needs about twice its size in free disk space; resumed downloads trust parts already in
-  the parts folder (verified when first downloaded).
+- Joining a split model needs about twice its size in free disk space.
 - Context: estimate for discrete GPUs using *free* VRAM (DXGI `QueryVideoMemoryInfo`) instead of total; a
   quantized KV cache option (`--cache-type-k q8_0`) to halve its memory; warn during a chat when the conversation
   approaches the context limit.
@@ -97,13 +96,14 @@ See also **Known limitations** at the end.
   and AMD drivers, and the CUDA build, are untried, and there the engine runs as before). The chat engine is
   harder: it has to stay reachable by Lychnos on 127.0.0.1, which a sandbox without network also blocks. Also
   re-check the engines' options whenever their version is updated.
-- Engines installed before 0.1.3 have no record of their files, so they are not re-checked before running
-  until they are updated or reinstalled in Setup.
+- An engine installed before 0.1.3 has its files recorded the first time it is used after the update, as they
+  are at that moment (it cannot be compared with how it was first installed).
 - The image engine's memory cap only counts its own private memory (not mapped files or shared GPU memory); the
   check before each image is the main protection. Revisit if Windows offers a better limit.
 
 ## 3. Release follow-ups
-- Test reading images in the release build (the in-app update itself was verified with 0.1.1).
+- A model that can see images was tried in the development build only (the release build was checked for
+  attaching and storing images, not for a model reading them; that part is the engine's, the same in both).
 - Windows may keep showing an old icon for pinned/desktop shortcuts after an update (icon cache).
 
 ## 4. Coding coworker (agent mode for a project folder)

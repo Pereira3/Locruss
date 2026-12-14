@@ -565,7 +565,12 @@ async fn download_parts(
     for (i, p) in m.parts.iter().enumerate() {
         let dest = name(i);
         if dest.exists() {
-            continue; // downloaded and verified earlier
+            // Kept from an earlier attempt: checked again, since it has been lying on the disk since.
+            let stage = format!("Checking part {} of {n}", i + 1);
+            if download::hash_file(app, &dest, task, &stage, cancel.clone()).await?.eq_ignore_ascii_case(&p.sha256) {
+                continue;
+            }
+            std::fs::remove_file(&dest)?;
         }
         let url = format!("https://huggingface.co/{}/resolve/{rev}/{}", m.repo, p.file);
         download::download(app, http, &url, &dest, task, &format!("Downloading part {} of {n}", i + 1), Some(&p.sha256), cancel.clone()).await?;

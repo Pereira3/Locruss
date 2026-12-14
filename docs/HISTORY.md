@@ -182,6 +182,20 @@ because it records the design and security decisions behind each feature. Newest
 - **Two loose ends of the image engine sandbox (2026-12-14):** Setup now says, under the image engine, whether
   the last image was made with Windows' network block on (or why not); and sandbox profiles left behind by a run
   that crashed are removed at the next start.
+- **Last pass over the known limits (2026-12-14, after the commit above):** everything in the notes that was a
+  fix or a check doable on this PC.
+  - Engines installed by an earlier version get their files recorded at first use, so the check before running
+    applies to them from then on.
+  - Resuming a split model download checks the parts already on disk again before using them.
+  - Excel and PowerPoint: sheets and slides follow the document's own order and names (its relationship list),
+    not the file numbering, so files written by other programs than Office come out in the right order.
+  - The clean-up of leftover sandbox profiles had never found any: Windows stores the profile name in lower
+    case. Found by a new test that leaves a profile behind on purpose; fixed.
+- **Release build checked on this PC (2026-12-14):** built locally (installer included, without the update
+  signature) and run: Word, Excel, PowerPoint, OpenDocument, a scanned PDF, a JPEG and a four-page PDF attached
+  through the real "Open" dialog and read by the sandboxed helper; then an image created with the engine in
+  the sandbox and stored. All correct, no page errors. Not covered: the in-app update to this version, which
+  only a published release can show, and dropping a file on the window.
 - **Documentation pass (2026-12-14):** README, ROADMAP, RELEASING, the notices and the Guide were checked line
   by line against the code and brought up to date.
 

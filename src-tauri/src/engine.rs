@@ -293,6 +293,17 @@ fn unchanged(dir: &Path, files: &[FileMark]) -> Result<()> {
 pub fn check_unchanged(paths: &Paths, info: &Installed) -> Result<()> {
     static CHECKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     if info.files.is_empty() {
+        // Installed by a version that kept no record: the files are recorded as they are now, the
+        // first time the engine is used, and checked against that from the next time on.
+        let dir = build_dir(paths, &info.id);
+        let record = || -> Result<()> {
+            let mut with_files = info.clone();
+            with_files.files = mark_files(&dir)?;
+            write_atomic(&dir.join("engine.json"), serde_json::to_string_pretty(&with_files)?.as_bytes())
+        };
+        let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+        // Not being able to write the record is no reason to refuse the engine.
+        let _ = if multi { tokio::task::block_in_place(record) } else { record() };
         return Ok(());
     }
     let key = format!("{}|{}|{}", build_dir(paths, &info.id).display(), info.installed_at, info.files.len());
