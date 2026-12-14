@@ -23,20 +23,12 @@ See also **Known limitations** at the end.
 ### Models and memory
 - Repositories that need a Hugging Face login (gated).
 - Joining a split model needs about twice its size in free disk space.
-- Context: estimate for discrete GPUs using *free* VRAM (DXGI `QueryVideoMemoryInfo`) instead of total; a
-  quantized KV cache option (`--cache-type-k q8_0`) to halve its memory; warn during a chat when the conversation
+- Context: a quantized KV cache option (`--cache-type-k q8_0`) to halve its memory; warn during a chat when the conversation
   approaches the context limit.
 - Load mode: llama.cpp's `--load-mode dio` loaded fastest in the 2026-12-06 measurements; make it the default once
   Lychnos detects the engine version (older builds don't have the flag).
 - Model roles: only one text model is loaded at a time (Lychnos asks before an optional switch, and the chat model
   stays loaded during image creation when both fit). Option: keep two text models loaded when memory clearly allows.
-- Demand ratings use the graphics card's *total* memory; measure the image models' memory on a discrete GPU too
-  (they were measured on a built-in GPU) to refine their ratings.
-- **Try the ratings on real PCs with a graphics card of their own.** The rules for those PCs (and for PCs with
-  little memory) are only tested with simulated hardware: automated tests sweep many combinations of memory, card
-  and model size and check that the ratings never contradict themselves or the memory check, but the thresholds
-  themselves (what counts as low, medium or high demand, and how fast a model shared between card and processor
-  really is) were measured on one PC with a built-in GPU. Adjust them after trying an NVIDIA and an AMD card.
 
 ### Attachments
 - Old Office formats (.doc, .xls, .ppt). In Excel and OpenDocument files, charts and pictures are not read; in
@@ -51,12 +43,13 @@ See also **Known limitations** at the end.
 ### Creating images
 - Keep the image model loaded between images (`sd-server`, with the same port/key protections as the chat engine)
   if reloading for each image proves too slow.
-- Editing: a higher-quality editing model for large graphics cards (e.g. Qwen-Image-Edit, ~20 GB); painting a mask
+- Editing: painting a mask
   to change only part of a picture (`--mask`); several reference pictures at once (FLUX.2 supports it).
 
 ### Engines
-- Experimental builds (ROCm, SYCL, OpenVINO) are hidden behind "Show advanced options" and never recommended. Benchmark them against Vulkan on
-  the same model (tokens/second, load time, stability) and promote any that are clearly better.
+- Experimental builds (ROCm, SYCL, OpenVINO) are hidden behind "Show advanced options" and never recommended.
+  Benchmark the Intel ones (SYCL, OpenVINO) against Vulkan on the same model (tokens/second, load time,
+  stability) and promote any that are clearly better.
 
 ### Web search
 - DuckDuckGo's no-key page has unpublished limits (many searches in a few minutes trigger a temporary block).
@@ -92,8 +85,7 @@ See also **Known limitations** at the end.
   follow Windows' diagnostic settings; web pages can detect that an engine is running on localhost (but can't use
   it).
 - **Block the chat engine from the network at the Windows level.** The image engine already runs in a Windows
-  sandbox with no network where the graphics driver works in it (tried with Intel graphics on Vulkan only; NVIDIA
-  and AMD drivers, and the CUDA build, are untried, and there the engine runs as before). The chat engine is
+  sandbox with no network where the graphics driver works in it (otherwise it runs as before; Setup says which). The chat engine is
   harder: it has to stay reachable by Lychnos on 127.0.0.1, which a sandbox without network also blocks. Also
   re-check the engines' options whenever their version is updated.
 - An engine installed before 0.1.3 has its files recorded the first time it is used after the update, as they
