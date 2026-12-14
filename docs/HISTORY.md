@@ -196,6 +196,28 @@ because it records the design and security decisions behind each feature. Newest
   through the real "Open" dialog and read by the sandboxed helper; then an image created with the engine in
   the sandbox and stored. All correct, no page errors. Not covered: the in-app update to this version, which
   only a published release can show, and dropping a file on the window.
+- **The two pending security items, applied (2026-12-14).**
+  - **Chat engine in the Windows sandbox.** Like the image engine, the chat engine now runs in an AppContainer
+    with no capabilities where it sees the same graphics devices as outside. A sandbox without network also
+    blocks a local port, so the engine listens on a socket file in its own work folder and Lychnos holds the
+    port on 127.0.0.1 itself, passing each connection on unchanged (the engine still asks for the key). Checked
+    in the app: answers, Stop part-way, an answer after that, stop and start of the engine, an image made while
+    the chat model was loaded; the engine process had no listening port, and none was left running after
+    Lychnos was killed. Setup shows whether it is on. Otherwise the engine starts as before.
+  - **File reader in a stricter sandbox.** The helper now runs as a "less privileged AppContainer" when it
+    starts there (checked once per session; otherwise the ordinary sandbox as before). Shown locally, with
+    nothing sent: in the ordinary sandbox the helper could make UDP and TCP sockets (Windows then blocks their
+    connections); in the strict one Windows' network library does not start at all (error 10107), and all the
+    real test files are still read. Not shown: the network device underneath could still be opened directly,
+    so this narrows the gap found on 2026-12-09 without proving it closed.
+  - **Review of both (2026-12-14):** no high and no security or privacy finding. Fixed from it: an engine that
+    starts in the sandbox but does not get as far as answering is started once more the ordinary way (and the
+    sandbox is then left alone for the session); the sandboxed engine may read its own files and the model's
+    files only, not the whole models folder; each Lychnos window has its own socket folder; Stop no longer
+    waits on a thread the app needs. Left: with a long or non-English data folder path the chat engine runs
+    as before (see ROADMAP); a failed sandbox check is repeated at each start.
+  - **Release build, final code:** chat (answer, Stop part-way, engine stop and start), the real test files
+    through the file dialog and an image, all with both sandboxes on; the engine process listened on no port.
 - **Documentation pass (2026-12-14):** README, ROADMAP, RELEASING, the notices and the Guide were checked line
   by line against the code and brought up to date.
 

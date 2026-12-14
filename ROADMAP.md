@@ -41,7 +41,7 @@ See also **Known limitations** at the end.
 - Images inside documents; choosing pages of a scanned PDF (its first 10 pages are used) or of a Word file.
 
 ### Creating images
-- Keep the image model loaded between images (`sd-server`, with the same port/key protections as the chat engine)
+- Keep the image model loaded between images (`sd-server`, run like the chat engine: in the sandbox, on a socket file)
   if reloading for each image proves too slow.
 - Editing: painting a mask
   to change only part of a picture (`--mask`); several reference pictures at once (FLUX.2 supports it).
@@ -63,31 +63,30 @@ See also **Known limitations** at the end.
   context.
 
 ## 2. Security follow-ups
-- **The file reader's sandbox: make "no network" hold whatever else is installed (found 2026-12-09).**
-  **This only concerns some PCs that run security software which redirects certain connections** (typically
-  company PCs); on other PCs Windows blocks every connection from the sandbox, as designed. On one such PC, the
-  developer check (`cargo test --lib -- --ignored helper_process`) showed that, from inside the sandbox, the
-  HTTPS port of three public DNS services (1.1.1.1, 9.9.9.9, 8.8.8.8) connected and answered, most likely
-  through a program on the PC that redirects DNS-over-HTTPS before Windows' check. Ordinary websites, other
-  ports, reading files and starting programs were all refused. It matters only if a hostile file takes control
-  of the reader. To do: start the helper so that it cannot open any connection at all (e.g. a restricted token,
-  or a "less privileged" AppContainer that cannot open the network device), and prove it on a PC that shows the
-  gap. Note: the developer check itself makes a few connection attempts to outside addresses, which security
-  software can log; run it only where that is acceptable.
+- **The file reader's sandbox on PCs with security software that redirects connections (found 2026-12-09).**
+  On one such PC (typically company PCs), the HTTPS port of three public DNS services answered from inside the
+  sandbox, most likely through a program that redirects them before Windows' check; everything else was refused.
+  Since 2026-12-14 the reader runs in a stricter sandbox (a "less privileged AppContainer") in which Windows'
+  network library does not start, so it cannot make a socket the ordinary way; this was shown locally, with
+  nothing sent. What is not shown: the network device underneath can still be opened by a program that talks to
+  it directly, so whether the redirect is out of reach for a helper that a hostile file has fully taken over is
+  unproven. The developer check that would prove it (`cargo test --lib -- --ignored helper_process`) makes
+  connection attempts to outside addresses, which security software can log; run it only where that is acceptable.
 - **Keeping the image model loaded (`sd-server`) is a security decision, not just speed.** Unlike `sd-cli`
   (which opens no port), the server listens on a local port, has a built-in web page, writes previews to an
-  output folder and has download options. It can be given a key file and `127.0.0.1` only, but a sandbox
-  without network (as `sd-cli` now runs in) also blocks that port, so it needs its own design and review.
+  output folder and has download options. It can be given a key file and `127.0.0.1` only, and the chat engine now
+  shows the way: in the sandbox, listening on a socket file that Lychnos passes requests on to (if `sd-server`
+  supports one). It still needs its own review.
 - **Residual risks** (documented, no simple fix): engine downloads trust llama.cpp's and stable-diffusion.cpp's
   GitHub releases (the fingerprint comes from the same place); a malicious model file is the strongest remaining
   route for user-added models; `latest.json` itself is unsigned (someone with repo write access could point
   "latest" at an older signed release: delete releases with known vulnerabilities); Windows/WebView2 crash dumps
   follow Windows' diagnostic settings; web pages can detect that an engine is running on localhost (but can't use
   it).
-- **Block the chat engine from the network at the Windows level.** The image engine already runs in a Windows
-  sandbox with no network where the graphics driver works in it (otherwise it runs as before; Setup says which). The chat engine is
-  harder: it has to stay reachable by Lychnos on 127.0.0.1, which a sandbox without network also blocks. Also
-  re-check the engines' options whenever their version is updated.
+- Both engines run in a Windows sandbox with no network where the graphics driver works in it (otherwise they
+  run as before; Setup says which). The chat engine also runs as before when the data folder's path is long or
+  has letters outside plain English ones (a socket file's address is short and limited); a short folder of its
+  own for the socket file would lift that. Re-check the engines' options whenever their version is updated.
 - An engine installed before 0.1.3 has its files recorded the first time it is used after the update, as they
   are at that moment (it cannot be compared with how it was first installed).
 - The image engine's memory cap only counts its own private memory (not mapped files or shared GPU memory); the

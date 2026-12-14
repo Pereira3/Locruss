@@ -142,6 +142,19 @@ fn allow_sandboxes_to_run(exe: &Path) -> Result<()> {
         let _ = LocalFree(Some(HLOCAL(sid.0)));
     }
     r?;
+    // And to "all restricted application packages", for the strict sandbox.
+    {
+        let restricted = wide(OsStr::new("S-1-15-2-2"));
+        let mut sid = PSID::default();
+        unsafe {
+            windows::Win32::Security::Authorization::ConvertStringSidToSidW(PCWSTR(restricted.as_ptr()), &mut sid)?;
+        }
+        let r = grant(exe, sid, FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0, false);
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(sid.0)));
+        }
+        r?;
+    }
     let _ = DONE.set(());
     Ok(())
 }
@@ -231,7 +244,7 @@ fn quote(arg: &OsStr) -> Vec<u16> {
 }
 
 /// Lets every sandbox read (and run programs from) a folder that holds nothing private: an engine's
-/// program files, a downloaded model. Granted to "all application packages", every time: the folder
+/// program files, a downloaded model (or one such file). Granted to "all application packages", every time: the folder
 /// may have been replaced since (an engine update, a model downloaded again), and granting twice
 /// changes nothing. Never through a link, which would put the entry on some other folder.
 fn allow_sandboxes_to_read(dir: &Path) -> Result<()> {
@@ -243,7 +256,7 @@ fn allow_sandboxes_to_read(dir: &Path) -> Result<()> {
     unsafe {
         windows::Win32::Security::Authorization::ConvertStringSidToSidW(PCWSTR(all_packages.as_ptr()), &mut sid)?;
     }
-    let r = grant(dir, sid, FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0, true);
+    let r = grant(dir, sid, FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0, dir.is_dir());
     unsafe {
         let _ = LocalFree(Some(HLOCAL(sid.0)));
     }
@@ -279,11 +292,25 @@ impl Running {
         }
     }
 
-    /// Ends it and waits (up to 5 s) until it is really gone, so its folder can be removed.
-    pub fn kill(&self) {
+    /// Its process number.
+    pub fn pid(&self) -> u32 {
+        use std::os::windows::io::AsRawHandle;
+        unsafe { windows::Win32::System::Threading::GetProcessId(HANDLE(self.process.as_raw_handle())) }
+    }
+
+    /// Ends it, without waiting for it to be gone.
+    pub fn terminate(&self) {
         use std::os::windows::io::AsRawHandle;
         unsafe {
             let _ = TerminateJobObject(HANDLE(self.job.as_raw_handle()), 1);
+        }
+    }
+
+    /// Ends it and waits (up to 5 s) until it is really gone, so its folder can be removed.
+    pub fn kill(&self) {
+        use std::os::windows::io::AsRawHandle;
+        self.terminate();
+        unsafe {
             let _ = WaitForSingleObject(HANDLE(self.process.as_raw_handle()), 5000);
         }
     }
@@ -302,6 +329,8 @@ pub fn start(
     work_dir: &Path,
     memory: usize,
     keep_env: impl Fn(&str) -> bool,
+    // Added to its environment (a secret is passed this way, not on the command line).
+    extra_env: &[(&str, &str)],
 ) -> Result<Running> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::Win32::Foundation::{SetHandleInformation, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
@@ -326,6 +355,8 @@ pub fn start(
     // Its environment: Lychnos's own, without what `keep_env` leaves out ("NAME=value\0…\0").
     let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> =
         std::env::vars_os().filter(|(k, _)| !k.is_empty() && keep_env(&k.to_string_lossy())).collect();
+    vars.retain(|(k, _)| !extra_env.iter().any(|(name, _)| k.to_string_lossy().eq_ignore_ascii_case(name)));
+    vars.extend(extra_env.iter().map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v))));
     vars.sort_by_key(|(k, _)| k.to_string_lossy().to_uppercase());
     let mut env: Vec<u16> = Vec::new();
     for (k, v) in &vars {
@@ -438,7 +469,10 @@ pub fn start(
 }
 
 /// Runs `exe args…` in the sandbox and waits for it (blocking). `work_dir` is the only folder it can use.
-pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout: Duration) -> Result<Outcome> {
+/// `strict`: the tighter kind of sandbox (Windows' "less privileged AppContainer"), in which the program
+/// is not even a member of "all application packages": Windows' network library does not start there, so
+/// it cannot make a socket at all, whatever other software on the PC does with connections.
+pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout: Duration, strict: bool) -> Result<Outcome> {
     // Its own program file: read and run. Its working folder: full access (and to what is created in it).
     // If the program file can't be granted (e.g. a locked-down install), the start below simply fails.
     let _ = allow_sandboxes_to_run(exe);
@@ -473,13 +507,14 @@ pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout:
         // blocked by the job's one-process limit; Windows' separate "no child processes" policy is not
         // used: it makes a system library fail to start in this sandbox.)
         let caps = SECURITY_CAPABILITIES { AppContainerSid: container.sid, ..Default::default() };
+        let opt_out: u32 = 1;
         let mut size = 0usize;
-        let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
+        let _ = InitializeProcThreadAttributeList(None, 2, None, &mut size);
         // usize elements: the list holds pointers, so it must be pointer-aligned.
         let mut attr_buf = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
         let attrs = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr().cast());
-        InitializeProcThreadAttributeList(Some(attrs), 1, None, &mut size)?;
-        let updated = UpdateProcThreadAttribute(
+        InitializeProcThreadAttributeList(Some(attrs), 2, None, &mut size)?;
+        let mut updated = UpdateProcThreadAttribute(
             attrs,
             0,
             PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
@@ -488,6 +523,17 @@ pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout:
             None,
             None,
         );
+        if strict && updated.is_ok() {
+            updated = UpdateProcThreadAttribute(
+                attrs,
+                0,
+                windows::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY as usize,
+                Some(&opt_out as *const _ as *const std::ffi::c_void),
+                std::mem::size_of::<u32>(),
+                None,
+                None,
+            );
+        }
         if let Err(e) = updated {
             DeleteProcThreadAttributeList(attrs);
             return Err(e.into());
@@ -572,9 +618,9 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         std::env::set_var("LYCHNOS_TEST_HIDDEN", "secret");
         let cmd = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32").join("cmd.exe");
-        let args: Vec<std::ffi::OsString> = vec!["/c".into(), "echo shown-%LYCHNOS_TEST_HIDDEN%& exit 7".into()];
+        let args: Vec<std::ffi::OsString> = vec!["/c".into(), "echo shown-%LYCHNOS_TEST_HIDDEN%-%LYCHNOS_TEST_GIVEN%& exit 7".into()];
         let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
-        let mut r = super::start(&cmd, &refs, &work, &[], &work, 256 << 20, |name| name != "LYCHNOS_TEST_HIDDEN").unwrap();
+        let mut r = super::start(&cmd, &refs, &work, &[], &work, 256 << 20, |name| name != "LYCHNOS_TEST_HIDDEN", &[("LYCHNOS_TEST_GIVEN", "given")]).unwrap();
         let mut text = String::new();
         std::io::Read::read_to_string(&mut r.stdout.take().unwrap(), &mut text).unwrap();
         let code = loop {
@@ -586,7 +632,7 @@ mod tests {
         drop(r);
         let _ = std::fs::remove_dir_all(&work);
         assert_eq!(code, 7);
-        assert!(text.contains("shown-"), "{text}");
+        assert!(text.contains("shown-") && text.contains("-given"), "{text}");
         assert!(!text.contains("secret"), "{text}");
     }
 

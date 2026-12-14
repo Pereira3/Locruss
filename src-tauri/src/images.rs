@@ -492,6 +492,7 @@ pub async fn generate(
             work,
             plan.memory_limit as usize,
             |name| !crate::server::is_engine_setting(name),
+            &[],
         )
         .context("cannot start the image engine")?;
         let (o, e) = (r.stdout.take().context("no output from the image engine")?, r.stderr.take().context("no output from the image engine")?);
@@ -621,11 +622,11 @@ fn engine_dir(paths: &Paths, engine: &Installed) -> PathBuf {
     paths.engines().join(&engine.id)
 }
 
-/// Whether the image engine can be run inside the Windows sandbox on this PC: it must start there
+/// Whether an engine (image or chat) can be run inside the Windows sandbox on this PC: it must start there
 /// and see exactly the graphics devices it sees outside (otherwise it would quietly work without the
 /// graphics card, many times slower). Found out once for each installed engine while Lychnos is open;
 /// the reason is given when it can't.
-async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path) -> std::result::Result<(), String> {
+pub(crate) async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path) -> std::result::Result<(), String> {
     static KNOWN: std::sync::Mutex<Vec<(String, std::result::Result<(), String>)>> = std::sync::Mutex::new(Vec::new());
     let key = format!("{}|{}", engine_dir(paths, engine).display(), engine.installed_at);
     if let Some(known) = KNOWN.lock().ok().and_then(|k| k.iter().find(|(id, _)| *id == key).map(|(_, r)| r.clone())) {
@@ -635,7 +636,7 @@ async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path) -> std::r
     let found = tokio::task::spawn_blocking(move || -> Result<()> {
         let outside = crate::engine::probe(&exe)?;
         let arg = std::ffi::OsString::from("--list-devices");
-        let mut r = crate::sandbox::start(&exe, &[arg.as_os_str()], &bin, &[&dir], &work, 2 << 30, |name| !crate::server::is_engine_setting(name))?;
+        let mut r = crate::sandbox::start(&exe, &[arg.as_os_str()], &bin, &[&dir], &work, 2 << 30, |name| !crate::server::is_engine_setting(name), &[])?;
         let (out, err) = (r.stdout.take().context("no output")?, r.stderr.take().context("no output")?);
         // Each stream is read on a thread of its own, so a full one can't stall the program and a
         // program that hangs can't stall this: the wait below has a limit.

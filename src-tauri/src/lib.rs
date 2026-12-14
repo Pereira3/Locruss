@@ -130,6 +130,7 @@ fn activate_root(state: &AppState, root: PathBuf) -> anyhow::Result<()> {
         attach::clear_pending(&p);
         images::clear_work(&p);
         engine::recover(&p);
+        let _ = std::fs::remove_dir_all(server::run_dir(&p)); // socket files of earlier runs
         #[cfg(windows)]
         sandbox::remove_leftover_profiles();
         import::clear_unfinished(&p.models());
@@ -264,6 +265,8 @@ struct Overview {
     /// After an image was made in this session: "on" when Windows blocked the image engine from the
     /// network, otherwise why it ran without that block.
     image_sandbox: Option<String>,
+    /// The same for the chat engine, after it was started in this session.
+    chat_sandbox: Option<String>,
     /// The best model for editing images (only some image models can).
     recommended_editing: Option<String>,
     /// The model edits are made with now (see `images::editing_model`); None = none can edit yet.
@@ -343,6 +346,10 @@ fn overview(state: State<AppState>) -> Res<Overview> {
         image_models,
         recommended_image: images::recommend(hw, image_build),
         image_sandbox: images::last_sandbox().map(|s| match s {
+            Ok(()) => "on".to_string(),
+            Err(why) => why,
+        }),
+        chat_sandbox: state.server.last_sandbox().map(|s| match s {
             Ok(()) => "on".to_string(),
             Err(why) => why,
         }),

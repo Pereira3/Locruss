@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -67,14 +67,146 @@ pub fn is_engine_setting(name: &str) -> bool {
 }
 
 pub struct Server {
-    child: tokio::sync::Mutex<Option<Child>>,
+    child: tokio::sync::Mutex<Option<Engine>>,
     port: Mutex<u16>,
     /// Random key for this engine session: only Lychnos knows it, so other programs on the PC
     /// (or a web page in the browser) cannot use the local AI.
     key: Mutex<String>,
     status: Mutex<Status>,
+    /// How the engine was last started while Lychnos has been open: in the sandbox, or why not.
+    boxed: Mutex<Option<std::result::Result<(), String>>>,
+    /// Set when the engine only loaded outside the sandbox: not tried in it again in this session.
+    no_box: std::sync::atomic::AtomicBool,
     /// Bumped on every start/stop, so an older start that is still waiting gives up.
     run: AtomicU64,
+}
+
+/// The running chat engine.
+enum Engine {
+    Plain(Child),
+    /// In the Windows sandbox, with no network: it listens on a socket file, and `relay` passes
+    /// connections on to it from a port Lychnos itself holds on 127.0.0.1.
+    #[cfg(windows)]
+    Boxed { running: crate::sandbox::Running, relay: Arc<std::sync::atomic::AtomicBool> },
+}
+
+impl Engine {
+    /// How it ended, once it has.
+    fn exited(&mut self) -> Option<String> {
+        match self {
+            Engine::Plain(child) => match child.try_wait() {
+                Ok(Some(code)) => Some(code.to_string()),
+                Ok(None) => None,
+                Err(e) => Some(e.to_string()),
+            },
+            #[cfg(windows)]
+            Engine::Boxed { running, .. } => running.try_wait().map(|code| format!("exit code: {code:#x}")),
+        }
+    }
+
+    fn id(&self) -> Option<u32> {
+        match self {
+            Engine::Plain(child) => child.id(),
+            #[cfg(windows)]
+            Engine::Boxed { running, .. } => Some(running.pid()),
+        }
+    }
+
+    /// The process that must be the one listening on the engine's port: the engine itself, or
+    /// Lychnos when it passes connections on to a sandboxed engine.
+    fn port_owner(&self) -> Option<u32> {
+        match self {
+            Engine::Plain(child) => child.id(),
+            #[cfg(windows)]
+            Engine::Boxed { .. } => Some(std::process::id()),
+        }
+    }
+
+    async fn kill(&mut self) {
+        match self {
+            Engine::Plain(child) => {
+                let _ = child.kill().await;
+            }
+            // Waits until it is gone (a moment for a large model): not on a thread the app needs.
+            #[cfg(windows)]
+            Engine::Boxed { running, relay } => {
+                relay.store(true, Ordering::SeqCst);
+                let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+                if multi { tokio::task::block_in_place(|| running.kill()) } else { running.kill() }
+            }
+        }
+    }
+
+    fn start_kill(&mut self) {
+        match self {
+            Engine::Plain(child) => {
+                let _ = child.start_kill();
+            }
+            #[cfg(windows)]
+            Engine::Boxed { running, relay } => {
+                relay.store(true, Ordering::SeqCst);
+                running.terminate();
+            }
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Engine::Boxed { relay, .. } = self {
+            relay.store(true, Ordering::SeqCst); // the sandboxed engine itself ends with its handle
+        }
+    }
+}
+
+/// Where sandboxed engines keep their socket file (one subfolder per Lychnos window).
+pub fn run_dir(paths: &Paths) -> PathBuf {
+    paths.logs().join("engine-run")
+}
+
+/// Passes each connection made to Lychnos's port on 127.0.0.1 on to the sandboxed engine's socket
+/// file, until told to stop. Nothing is read or changed on the way; the engine still asks for the key.
+#[cfg(windows)]
+fn relay(listener: std::net::TcpListener, sock: PathBuf, stop: Arc<std::sync::atomic::AtomicBool>) {
+    // Without this the wait below could not be ended: better no engine than a port left open.
+    if listener.set_nonblocking(true).is_err() {
+        return;
+    }
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((client, _)) => {
+                let sock = sock.clone();
+                std::thread::spawn(move || {
+                    let _ = pass_on(client, &sock);
+                });
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(15)),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn pass_on(client: std::net::TcpStream, sock: &Path) -> std::io::Result<()> {
+    use std::net::{Shutdown, TcpStream};
+    client.set_nonblocking(false)?;
+    let _ = client.set_nodelay(true);
+    let engine = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    engine.connect(&socket2::SockAddr::unix(sock)?)?;
+    let engine: TcpStream = engine.into(); // only read, written and closed: the same for any stream socket
+    let (mut from_client, mut to_engine) = (client.try_clone()?, engine.try_clone()?);
+    let (mut from_engine, mut to_client) = (engine, client);
+    // When either side ends, both are closed: a request that is dropped stops the engine's answer.
+    let up = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut from_client, &mut to_engine);
+        let _ = to_engine.shutdown(Shutdown::Both);
+        let _ = from_client.shutdown(Shutdown::Both);
+    });
+    let _ = std::io::copy(&mut from_engine, &mut to_client);
+    let _ = to_client.shutdown(Shutdown::Both);
+    let _ = from_engine.shutdown(Shutdown::Both);
+    let _ = up.join();
+    Ok(())
 }
 
 pub struct StartArgs {
@@ -99,12 +231,66 @@ impl Server {
             port: Mutex::new(0),
             key: Mutex::new(String::new()),
             status: Mutex::new(Status::stopped()),
+            boxed: Mutex::new(None),
+            no_box: std::sync::atomic::AtomicBool::new(false),
             run: AtomicU64::new(0),
         }
     }
 
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
+    }
+
+    /// For Setup: `None` until the engine has been started since Lychnos was opened; then whether
+    /// Windows blocked it from the network (`Ok`), or why it could not (`Err`).
+    pub fn last_sandbox(&self) -> Option<std::result::Result<(), String>> {
+        self.boxed.lock().unwrap().clone()
+    }
+
+    /// Starts the engine in the Windows sandbox, listening on a socket file, with a port of
+    /// Lychnos's own on 127.0.0.1 that passes connections on to it. The reason is given when the
+    /// sandbox can't be used on this PC (the engine is then started the ordinary way).
+    #[cfg(windows)]
+    async fn start_boxed(&self, paths: &Paths, a: &StartArgs, args: &[std::ffi::OsString], key: &str, log: &fs::File) -> std::result::Result<(Engine, u16), String> {
+        // A folder of this Lychnos window's own (a second window has its own), emptied for each start.
+        let dir = run_dir(paths).join(std::process::id().to_string());
+        let _ = fs::remove_dir_all(&dir);
+        if dir.exists() {
+            return Err("the engine's work folder from the last run could not be removed yet".into());
+        }
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let sock = dir.join("e.sock");
+        // The address of a socket file has a fixed, short size.
+        if sock.as_os_str().len() > 100 || !sock.to_string_lossy().is_ascii() {
+            return Err("the data folder's path is too long or has special characters for a socket file".into());
+        }
+        crate::images::sandbox_works(paths, &a.engine, &dir).await?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let mut all: Vec<std::ffi::OsString> = args.to_vec();
+        all.push("--host".into());
+        all.push(sock.clone().into());
+        let refs: Vec<&std::ffi::OsStr> = all.iter().map(|x| x.as_os_str()).collect();
+        // What it may read: its own program files and the model's files, nothing else in the data folder.
+        let engine_dir = paths.engines().join(&a.engine.id);
+        let mut readable: Vec<&Path> = vec![&engine_dir, &a.model_path];
+        if let Some(p) = &a.mmproj {
+            readable.push(p);
+        }
+        // No memory cap of its own (the check before loading decides what fits), as before.
+        let mut running = crate::sandbox::start(&a.engine.server_exe(), &refs, &a.engine.bin_dir, &readable, &dir, 1usize << 44, |name| !is_engine_setting(name), &[("LLAMA_API_KEY", key)])
+            .map_err(|e| format!("{e:#}"))?;
+        for mut from in [running.stdout.take(), running.stderr.take()].into_iter().flatten() {
+            if let Ok(mut to) = log.try_clone() {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                });
+            }
+        }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || relay(listener, sock, flag));
+        Ok((Engine::Boxed { running, relay: stop }, port))
     }
 
     /// Base URL of the OpenAI-compatible API and its access key, only when the model is ready.
@@ -123,10 +309,10 @@ impl Server {
         let pid = {
             let mut guard = self.child.lock().await;
             let child = guard.as_mut().ok_or("The AI is not running. Press Start.")?;
-            if !matches!(child.try_wait(), Ok(None)) {
+            if child.exited().is_some() {
                 return Err("The AI engine has stopped. Press Start to run it again.");
             }
-            child.id().ok_or("The AI engine has stopped. Press Start to run it again.")?
+            child.port_owner().ok_or("The AI engine has stopped. Press Start to run it again.")?
         };
         if !port_is_ours(port, pid) {
             return Err("Another program is answering on the AI engine's port, so nothing was sent. Press Start to restart the engine.");
@@ -185,7 +371,16 @@ impl Server {
     pub async fn start(&self, app: &AppHandle, http: &reqwest::Client, paths: &Paths, args: StartArgs) -> Result<u64> {
         self.kill().await;
         let run = self.run.fetch_add(1, Ordering::SeqCst) + 1;
-        let result = self.start_inner(app, http, paths, &args, run).await;
+        let mut result = self.start_inner(app, http, paths, &args, run, true).await;
+        // An engine that started in the sandbox but did not get as far as answering is tried once
+        // more the ordinary way. If that works, the sandbox is not tried again while Lychnos is open.
+        if result.is_err() && self.run.load(Ordering::SeqCst) == run && matches!(self.last_sandbox(), Some(Ok(()))) {
+            self.kill().await;
+            result = self.start_inner(app, http, paths, &args, run, false).await;
+            if result.is_ok() {
+                self.no_box.store(true, Ordering::SeqCst);
+            }
+        }
         if let Err(e) = &result {
             if self.run.load(Ordering::SeqCst) == run {
                 self.kill().await;
@@ -204,11 +399,7 @@ impl Server {
         }
         let mut guard = self.child.lock().await;
         let exited = match guard.as_mut() {
-            Some(child) => match child.try_wait() {
-                Ok(Some(code)) => Some(code.to_string()),
-                Ok(None) => None,
-                Err(e) => Some(e.to_string()),
-            },
+            Some(child) => child.exited(),
             None => return false,
         };
         let Some(code) = exited else { return true };
@@ -221,53 +412,77 @@ impl Server {
         false
     }
 
-    async fn start_inner(&self, app: &AppHandle, http: &reqwest::Client, paths: &Paths, a: &StartArgs, run: u64) -> Result<()> {
+    async fn start_inner(&self, app: &AppHandle, http: &reqwest::Client, paths: &Paths, a: &StartArgs, run: u64, try_sandbox: bool) -> Result<()> {
         self.set_for_run(app, run, Phase::Starting, "Starting the engine…", a);
-        let port = free_port()?;
-
         let log_path = log_file(paths);
-        let log = fs::File::create(&log_path).context("cannot create the engine log")?;
+        let mut log = fs::File::create(&log_path).context("cannot create the engine log")?;
         let key = new_key()?;
-        let mut cmd = Command::new(a.engine.server_exe());
-        keep_engine_private(&mut cmd);
-        // Passed through the environment rather than the command line, which other programs can read.
-        cmd.env("LLAMA_API_KEY", &key);
-        cmd.arg("--model").arg(&a.model_path)
-            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["--ctx-size", &a.ctx_size.to_string()])
-            // One conversation at a time: a single slot keeps the whole context for it and
-            // avoids extra working buffers.
-            .args(["--parallel", "1"])
-            .args(["--alias", &a.model_id])
-            .arg("--jinja")
-            .arg("--no-webui"); // llama.cpp's own chat page isn't used
+        let mut args: Vec<std::ffi::OsString> = vec!["--model".into(), a.model_path.clone().into()];
+        let mut add = |list: &[&str]| args.extend(list.iter().map(std::ffi::OsString::from));
+        add(&["--ctx-size", &a.ctx_size.to_string()]);
+        // One conversation at a time: a single slot keeps the whole context for it and
+        // avoids extra working buffers.
+        add(&["--parallel", "1"]);
+        add(&["--alias", &a.model_id]);
+        add(&["--jinja", "--no-webui"]); // llama.cpp's own chat page isn't used
         if let Some(p) = &a.mmproj {
-            cmd.arg("--mmproj").arg(p);
+            args.push("--mmproj".into());
+            args.push(p.clone().into());
         }
-        cmd
-            .current_dir(&a.engine.bin_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log))
-            .kill_on_drop(true);
+
+        // Inside a Windows sandbox with no network whenever the engine works the same in there. It
+        // then listens on a socket file, and Lychnos passes connections on from a port of its own.
         #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000); // no console window
-        let child = cmd.spawn().context("cannot start the engine")?;
-        // Windows ends the engine automatically when Lychnos ends, however it ends (closed,
-        // crashed or killed), so it can never be left running in the background.
-        #[cfg(windows)]
-        if let Some(h) = child.raw_handle() {
-            if let Err(e) = tie_to_app_lifetime(h) {
-                eprintln!("could not tie the engine to the app's lifetime: {e}");
+        let boxed = if try_sandbox && !self.no_box.load(Ordering::SeqCst) {
+            self.start_boxed(paths, a, &args, &key, &log).await
+        } else {
+            Err("the engine did not load in the sandbox on this PC".to_string())
+        };
+        #[cfg(not(windows))]
+        let boxed: std::result::Result<(Engine, u16), String> = Err("not on this system".into());
+        {
+            use std::io::Write;
+            let _ = writeln!(log, "[Lychnos] network block by Windows (sandbox): {}", match &boxed {
+                Ok(_) => "on".to_string(),
+                Err(why) => format!("off ({why})"),
+            });
+        }
+        *self.boxed.lock().unwrap() = Some(boxed.as_ref().map(|_| ()).map_err(|e| e.clone()));
+        let (child, port) = match boxed {
+            Ok(started) => started,
+            Err(_) => {
+                let port = free_port()?;
+                let mut cmd = Command::new(a.engine.server_exe());
+                keep_engine_private(&mut cmd);
+                // Passed through the environment rather than the command line, which other programs can read.
+                cmd.env("LLAMA_API_KEY", &key);
+                cmd.args(&args).args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+                cmd.current_dir(&a.engine.bin_dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::from(log.try_clone()?))
+                    .stderr(Stdio::from(log))
+                    .kill_on_drop(true);
+                #[cfg(windows)]
+                cmd.creation_flags(0x0800_0000); // no console window
+                let child = cmd.spawn().context("cannot start the engine")?;
+                // Windows ends the engine automatically when Lychnos ends, however it ends (closed,
+                // crashed or killed), so it can never be left running in the background.
+                #[cfg(windows)]
+                if let Some(h) = child.raw_handle() {
+                    if let Err(e) = tie_to_app_lifetime(h) {
+                        eprintln!("could not tie the engine to the app's lifetime: {e}");
+                    }
+                }
+                (Engine::Plain(child), port)
             }
-        }
+        };
         {
             // Stopped (or restarted) while the engine was being launched: this engine must not be kept,
             // or it would keep running, untracked, with the model in memory.
             let mut guard = self.child.lock().await;
             if self.run.load(Ordering::SeqCst) != run {
                 let mut child = child;
-                let _ = child.kill().await;
+                child.kill().await;
                 return Ok(());
             }
             if let Some(pid) = child.id() {
@@ -288,7 +503,7 @@ impl Server {
                 return Ok(()); // stopped or restarted meanwhile
             }
             if let Some(child) = self.child.lock().await.as_mut() {
-                if let Ok(Some(code)) = child.try_wait() {
+                if let Some(code) = child.exited() {
                     bail!("the engine stopped while loading ({code}). {}", log_tail(&log_path));
                 }
             }
@@ -308,7 +523,7 @@ impl Server {
         if self.run.load(Ordering::SeqCst) != run {
             return Ok(()); // stopped or restarted meanwhile: the key must not be sent
         }
-        let pid = self.child.lock().await.as_ref().and_then(|c| c.id());
+        let pid = self.child.lock().await.as_ref().and_then(|c| c.port_owner());
         let Some(pid) = pid else { bail!("the engine stopped while loading. {}", log_tail(&log_path)) };
         if !port_is_ours(port, pid) {
             bail!("another program is answering on the engine's port {port}, so Lychnos did not connect to it. Press Start to try again on a different port.");
@@ -367,7 +582,7 @@ impl Server {
 
     async fn kill(&self) {
         if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
+            child.kill().await;
         }
     }
 
@@ -375,7 +590,7 @@ impl Server {
     pub fn kill_now(&self) {
         if let Ok(mut guard) = self.child.try_lock() {
             if let Some(child) = guard.as_mut() {
-                let _ = child.start_kill();
+                child.start_kill();
             }
         }
     }

@@ -260,7 +260,10 @@ Things to be aware of with web search on:
 
 ### Security notes
 
-- The AI engine only listens on `127.0.0.1` (this PC) on a random port; other computers cannot reach it.
+- The AI engine only answers on `127.0.0.1` (this PC) on a random port; other computers cannot reach it.
+  Where the graphics driver allows, Lychnos runs it inside a Windows sandbox with no network at all: the engine
+  then opens no port itself, and Lychnos passes requests on to it. Otherwise it runs as before, listening on
+  that port itself. Setup → AI engines says which, once the engine has been started.
   It also requires a random access key that changes every time it starts and that only Lychnos knows, so
   other programs on the PC, or a website open in your browser, cannot use it.
 - Downloads use HTTPS from the official sources (GitHub releases of llama.cpp and stable-diffusion.cpp, Hugging

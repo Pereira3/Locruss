@@ -37,6 +37,8 @@ getrandom = "0.3"
 # are turned into text. Both only ever run in a separate, time- and memory-limited helper process.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 pdf-extract = "0.12"
+# The chat engine in the sandbox listens on a socket file; this connects to it (already used by tokio).
+socket2 = "0.6"
 base64 = "0.22"
 fax = "0.3.0"
 

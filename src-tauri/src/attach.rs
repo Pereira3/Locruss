@@ -706,6 +706,23 @@ async fn run_worker(op: &str, input: &Path, out_dir: &Path) -> Result<()> {
     run_worker_exe(&exe, op, input, out_dir).await
 }
 
+/// Whether the helper runs in the strict sandbox on this PC (found out once while Lychnos is open,
+/// by starting it there to do nothing). Where it does not, the ordinary sandbox is used as before.
+/// `LYCHNOS_TEST_PLAIN_SANDBOX` (test builds only) turns it off, to compare the two.
+#[cfg(windows)]
+fn strict_sandbox(exe: &Path, work: &Path) -> bool {
+    static STRICT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    #[cfg(debug_assertions)]
+    if std::env::var_os("LYCHNOS_TEST_PLAIN_SANDBOX").is_some() {
+        return false;
+    }
+    *STRICT.get_or_init(|| {
+        use std::ffi::OsStr;
+        let args = [OsStr::new("--lychnos-worker"), OsStr::new("ready"), work.as_os_str(), work.as_os_str()];
+        matches!(crate::sandbox::run(exe, &args, work, WORKER_MEMORY, Duration::from_secs(20), true), Ok(crate::sandbox::Outcome::Exited(0)))
+    })
+}
+
 async fn run_worker_exe(exe: &Path, op: &str, input: &Path, out_dir: &Path) -> Result<()> {
     #[cfg(windows)]
     {
@@ -713,7 +730,7 @@ async fn run_worker_exe(exe: &Path, op: &str, input: &Path, out_dir: &Path) -> R
         let (exe, op, input, out) = (exe.to_path_buf(), op.to_string(), input.to_path_buf(), out_dir.to_path_buf());
         let outcome = tokio::task::spawn_blocking(move || {
             let args = [OsStr::new("--lychnos-worker"), OsStr::new(&op), input.as_os_str(), out.as_os_str()];
-            crate::sandbox::run(&exe, &args, &out, WORKER_MEMORY, WORKER_TIMEOUT)
+            crate::sandbox::run(&exe, &args, &out, WORKER_MEMORY, WORKER_TIMEOUT, strict_sandbox(&exe, &out))
         })
         .await?
         // No sandbox, no reading: the file is refused rather than opened without protection.
@@ -827,6 +844,26 @@ pub fn worker_main(args: &[String]) -> i32 {
                 )?;
                 Ok(())
             }
+            // Test builds only: can the helper make a network socket at all? Nothing is sent and no
+            // address outside this PC is used.
+            #[cfg(debug_assertions)]
+            "sockets" => {
+                // Windows' network library failing to start at all shows as a panic in Rust's own code.
+                let attempt = |f: fn() -> std::io::Result<()>| match std::panic::catch_unwind(f) {
+                    Ok(Ok(())) => "made".to_string(),
+                    Ok(Err(e)) => format!("refused ({e})"),
+                    Err(p) => format!("refused, network library did not start ({})", p.downcast_ref::<String>().cloned().unwrap_or_default().replace('\n', " ")),
+                };
+                let udp = attempt(|| std::net::UdpSocket::bind("0.0.0.0:0").map(|_| ()));
+                let tcp = attempt(|| std::net::TcpListener::bind("127.0.0.1:0").map(|_| ()));
+                let tcp6 = attempt(|| std::net::TcpListener::bind("[::1]:0").map(|_| ()));
+                // Past the network library: the device underneath it, opened directly.
+                let device = fs::OpenOptions::new().read(true).write(true).open(r"\\.\GLOBALROOT\Device\Afd\Endpoint").map(|_| "opened".to_string()).unwrap_or_else(|e| format!("refused ({e})"));
+                fs::write(out.join("sockets.txt"), format!("udp={udp} tcp={tcp} tcp6={tcp6} device={device}"))?;
+                Ok(())
+            }
+            // Asked once, to learn whether the helper starts in the strict sandbox on this PC.
+            "ready" => Ok(()),
             _ => bail!("unknown operation"),
         }
     };
@@ -1946,6 +1983,27 @@ not really").unwrap();
         assert!(!fresh.join("probe-escape.txt").exists());
         let _ = fs::remove_dir_all(&fresh);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// Whether the sandboxed helper can make a network socket at all. Local only: nothing is sent.
+    /// `cargo build && cargo test --lib -- --ignored sandbox_sockets --nocapture`
+    #[test]
+    #[ignore]
+    fn sandbox_sockets() {
+        let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/lychnos.exe");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let work = std::env::temp_dir().join("lychnos-sockets-test");
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("in.txt"), "x").unwrap();
+        let r = rt.block_on(run_worker_exe(&exe, "sockets", &work.join("in.txt"), &work));
+        println!("sockets in the sandbox: {:?} {}", r.map_err(|e| format!("{e:#}")), fs::read_to_string(work.join("sockets.txt")).unwrap_or_default());
+        // And an ordinary read still works there.
+        let img = image::RgbImage::from_pixel(64, 64, image::Rgb([9, 9, 9]));
+        img.save(work.join("in.png")).unwrap();
+        let r = rt.block_on(run_worker_exe(&exe, "image", &work.join("in.png"), &work));
+        println!("image in the sandbox: {:?} {}", r.map_err(|e| format!("{e:#}")), work.join("image.png").exists());
+        let _ = fs::remove_dir_all(&work);
     }
 
     /// The whole path the app uses: a picture added → read in the sandbox → only fresh copies kept,

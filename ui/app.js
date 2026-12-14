@@ -362,7 +362,11 @@ function renderSetup() {
     refresh();
   };
 
-  $("#engines").innerHTML = engineItems(ov.engines, rec, ov.settings.engine, "text");
+  // Known once the engine has been started since Lychnos was opened.
+  const chatBoxed = ov.chatSandbox == null ? "" : ov.chatSandbox === "on"
+    ? `<div class="muted small">🔒 The engine was last started blocked from the network by Windows.</div>`
+    : `<div class="muted small">The engine was started without Windows' network block on this PC (${esc(ov.chatSandbox)}). It still only listens on this PC, behind a key.</div>`;
+  $("#engines").innerHTML = engineItems(ov.engines, rec, ov.settings.engine, "text") + chatBoxed;
   renderImageSetup();
   renderRoles();
   const filters = [["all", "All"], ...TASKS.map((t) => [t.key, t.label])];
