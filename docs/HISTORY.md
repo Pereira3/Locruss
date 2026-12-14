@@ -7,12 +7,12 @@ because it records the design and security decisions behind each feature. Newest
 
 | Version | What |
 |---|---|
-| Not yet released (2026-12-09 to 2026-12-14) | Guide tab and corner messages; importing a model file; split models from a Hugging Face link; Excel, PowerPoint and OpenDocument attachments; scanned PDFs as page images; choosing PDF pages; engine updates and re-check of engine files; DuckDuckGo pacing; a second, smaller editing model |
+| 0.1.3 (2026-12-14) | Guide tab and corner messages; importing a model file; split models from a Hugging Face link; Excel, PowerPoint and OpenDocument attachments; scanned PDFs as page images; choosing PDF pages; engine updates and re-check of engine files; DuckDuckGo pacing; a second, smaller editing model |
 | 0.1.2 (2026-12-06) | Editing images (FLUX.2 [klein] 4B); demand ratings; fewer model switches |
 | 0.1.1 (released 2026-12-06; in-app update from 0.1.0 verified on another PC) | Attachments (files and images) read in an isolated sandbox; model roles (a model per task); creating images (stable-diffusion.cpp) with memory safeguards; coding chats with their own model and instructions; search across chats; tokens/second; model Verify; more security hardening; redesigned chat bar and Setup |
 | 0.1.0 | Engine install + recommendation, model download, memory/context safeguards, streaming chat, web search with prompt-injection defences, custom models from Hugging Face, signed in-app updates |
 
-## After 0.1.2 (2026-12-09)
+## 0.1.3 (2026-12-09 to 2026-12-14)
 - **Scrolling up while an answer is being written works** (bug in 0.1.2 and before): any scroll that stayed within
   60 px of the bottom counted as "at the bottom", and every scroll up starts there, so a fast answer pulled the
   view back down. Now moving up at all stops the following (the scroll position, and directly the wheel, a swipe,
@@ -84,7 +84,7 @@ because it records the design and security decisions behind each feature. Newest
   what is already there) without sending. Decided against sending in one click: what the AI writes can be shaped
   by a web page it read, and it must only become a message when the user sends it, as with copy and paste.
 
-### More improvements, not yet released (2026-12-14)
+### More improvements, released in 0.1.3 (2026-12-14)
 - **Split models from a Hugging Face link.** A complete set of parts (`-00001-of-0000N`, every part present with a
   published SHA-256, listing pinned to a commit) is offered as one size, marked "In N parts". The parts are
   downloaded to `models/<id>.parts`, each checked against its fingerprint, joined with the engine's
