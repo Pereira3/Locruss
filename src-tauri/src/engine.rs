@@ -346,6 +346,24 @@ fn exe_name(id: &str) -> &'static str {
     find(id).map_or("llama-server.exe", |b| b.exe)
 }
 
+const SANDBOX_NOTE: &str = "sandbox.ok";
+
+/// Whether this installed engine has already worked inside the Windows sandbox on this PC. From
+/// then on it is never run outside it: whatever keeps the sandbox from being used later could be
+/// the doing of a model file that took the sandboxed engine over. The note is kept in the engine's
+/// own folder, which a sandboxed engine can read but not write; installing the engine again (or
+/// updating it) starts afresh.
+pub fn sandbox_proven(paths: &Paths, id: &str) -> bool {
+    build_dir(paths, id).join(SANDBOX_NOTE).is_file()
+}
+
+pub fn note_sandbox_proven(paths: &Paths, id: &str) {
+    let note = build_dir(paths, id).join(SANDBOX_NOTE);
+    if !note.exists() {
+        let _ = fs::write(note, b"This engine has run inside the Windows sandbox on this PC.\n");
+    }
+}
+
 fn build_dir(paths: &Paths, id: &str) -> PathBuf {
     paths.engines().join(id)
 }

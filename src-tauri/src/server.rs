@@ -199,7 +199,8 @@ pub fn clear_run_dirs(paths: &Paths) {
     let mut sys = sysinfo::System::new();
     sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
     for (path, pid) in found {
-        if sys.process(sysinfo::Pid::from_u32(pid)).is_none() && path.is_dir() && !crate::paths::is_link(&path) {
+        let in_use = pid != std::process::id() && sys.process(sysinfo::Pid::from_u32(pid)).is_some();
+        if !in_use && path.is_dir() && !crate::paths::is_link(&path) {
             let _ = fs::remove_dir_all(&path);
         }
     }
@@ -211,9 +212,10 @@ pub fn run_dir(paths: &Paths) -> PathBuf {
 }
 
 /// Passes each connection made to Lychnos's port on 127.0.0.1 on to the sandboxed engine's socket
-/// file, until told to stop. Nothing is read or changed on the way; the engine still asks for the key.
+/// file, until told to stop. Only connections whose first request may pass (see `may_pass`) get
+/// through; nothing is changed on the way, and the engine still asks for the key itself.
 #[cfg(windows)]
-fn relay(listener: std::net::TcpListener, sock: PathBuf, stop: Arc<std::sync::atomic::AtomicBool>) {
+fn relay(listener: std::net::TcpListener, sock: PathBuf, key: String, stop: Arc<std::sync::atomic::AtomicBool>) {
     // Without this the wait below could not be ended: better no engine than a port left open.
     if listener.set_nonblocking(true).is_err() {
         return;
@@ -221,9 +223,9 @@ fn relay(listener: std::net::TcpListener, sock: PathBuf, stop: Arc<std::sync::at
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((client, _)) => {
-                let sock = sock.clone();
+                let (sock, key) = (sock.clone(), key.clone());
                 std::thread::spawn(move || {
-                    let _ = pass_on(client, &sock);
+                    let _ = pass_on(client, &sock, &key);
                 });
             }
             Err(_) => std::thread::sleep(Duration::from_millis(15)),
@@ -232,13 +234,50 @@ fn relay(listener: std::net::TcpListener, sock: PathBuf, stop: Arc<std::sync::at
 }
 
 #[cfg(windows)]
-fn pass_on(client: std::net::TcpStream, sock: &Path) -> std::io::Result<()> {
+/// Whether the first request of a connection may be passed on to the sandboxed engine: it carries
+/// the key, or it is the health check (which Lychnos sends without the key) and does not come from
+/// a web page. So a page in a browser can never talk to an engine that a model file has taken over.
+fn may_pass(head: &str, key: &str) -> bool {
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let headers: Vec<(String, &str)> = lines.filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim())).collect();
+    let has_key = headers.iter().any(|(n, v)| n == "authorization" && v.strip_prefix("Bearer ").is_some_and(|k| !key.is_empty() && k == key));
+    let from_page = headers.iter().any(|(n, _)| n == "origin" || n == "referer" || n.starts_with("sec-fetch-"));
+    has_key || (!from_page && (first == "GET /health HTTP/1.1" || first == "GET /health HTTP/1.0"))
+}
+
+#[cfg(windows)]
+fn pass_on(mut client: std::net::TcpStream, sock: &Path, key: &str) -> std::io::Result<()> {
+    use std::io::{Read, Write};
     use std::net::{Shutdown, TcpStream};
     client.set_nonblocking(false)?;
     let _ = client.set_nodelay(true);
+    // The request's first lines, before anything reaches the engine.
+    client.set_read_timeout(Some(Duration::from_secs(15)))?;
+    let mut head: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    let end = loop {
+        let n = client.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        head.extend_from_slice(&buf[..n]);
+        if let Some(at) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at;
+        }
+        if head.len() > 64 * 1024 {
+            return Ok(());
+        }
+    };
+    if !may_pass(&String::from_utf8_lossy(&head[..end]), key) {
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    }
+    client.set_read_timeout(None)?;
     let engine = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
     engine.connect(&socket2::SockAddr::unix(sock)?)?;
-    let engine: TcpStream = engine.into(); // only read, written and closed: the same for any stream socket
+    let mut engine: TcpStream = engine.into(); // only read, written and closed: the same for any stream socket
+    engine.write_all(&head)?;
     let (mut from_client, mut to_engine) = (client.try_clone()?, engine.try_clone()?);
     let (mut from_engine, mut to_client) = (engine, client);
     // When either side ends, both are closed: a request that is dropped stops the engine's answer.
@@ -301,20 +340,20 @@ impl Server {
         // in the data folder, or in the user's temporary folder when the data folder's path is too long
         // for a socket file's address.
         // A new folder for every start, so nothing an earlier engine left in its own can be in the way.
+        // Test builds only: as if the sandbox could not be set up.
+        if cfg!(debug_assertions) && std::env::var_os("LYCHNOS_TEST_SANDBOX_FAILS").is_some() {
+            return Err("test".into());
+        }
+        // A name already there (left by an earlier window with the same process number) is skipped.
         static STARTS: AtomicU64 = AtomicU64::new(0);
-        let own = format!("{}-{}", std::process::id(), STARTS.fetch_add(1, Ordering::SeqCst));
-        let mut places = vec![run_dir(paths).join(&own), std::env::temp_dir().join(format!("lychnos-engine-{own}"))];
-        // Test builds only: as if the data folder's path were too long.
-        if cfg!(debug_assertions) && std::env::var_os("LYCHNOS_TEST_SOCKET_TEMP").is_some() {
-            places.remove(0);
-        }
-        let dir = socket_folder(&places)
-            .ok_or("the paths of the data folder and of the temporary folder are too long for a socket file")?;
-        if let Some(parent) = dir.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        // Made new by this call (it fails if something appeared there meanwhile), and not a link.
-        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let mut tries = 0;
+        let dir = loop {
+            let own = format!("{}-{}", std::process::id(), STARTS.fetch_add(1, Ordering::SeqCst));
+            match self.new_socket_folder(paths, &own) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 200 => tries += 1,
+                other => break other.map_err(|e| e.to_string())?,
+            }
+        };
         if crate::paths::is_link(&dir) {
             return Err("the engine's work folder is a link".into());
         }
@@ -323,6 +362,25 @@ impl Server {
             let _ = fs::remove_dir_all(&dir);
         }
         started
+    }
+
+    /// Makes the folder for one start's socket file; an error when it is already there.
+    #[cfg(windows)]
+    fn new_socket_folder(&self, paths: &Paths, own: &str) -> std::io::Result<PathBuf> {
+        let mut places = vec![run_dir(paths).join(own), std::env::temp_dir().join(format!("lychnos-engine-{own}"))];
+        // Test builds only: as if the data folder's path were too long.
+        if cfg!(debug_assertions) && std::env::var_os("LYCHNOS_TEST_SOCKET_TEMP").is_some() {
+            places.remove(0);
+        }
+        let dir = socket_folder(&places).ok_or_else(|| {
+            std::io::Error::other("the paths of the data folder and of the temporary folder are too long for a socket file")
+        })?;
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // Made new by this call: it fails if something is already there.
+        fs::create_dir(&dir)?;
+        Ok(dir)
     }
 
     #[cfg(windows)]
@@ -354,7 +412,8 @@ impl Server {
         }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
-        std::thread::spawn(move || relay(listener, sock, flag));
+        let relay_key = key.to_string();
+        std::thread::spawn(move || relay(listener, sock, relay_key, flag));
         Ok((Engine::Boxed { running, relay: stop, dir: dir.to_path_buf() }, port))
     }
 
@@ -504,8 +563,9 @@ impl Server {
         *self.boxed.lock().unwrap() = Some(boxed.as_ref().map(|_| ()).map_err(|e| e.clone()));
         let (child, port) = match boxed {
             Ok(started) => started,
-            Err(why) if self.sandboxed_once.load(Ordering::SeqCst) => {
-                bail!("The engine could not be started in the Windows sandbox this time ({why}), and Lychnos does not start it without one after it has run in it. Close Lychnos and open it again.");
+            Err(why) if self.sandboxed_once.load(Ordering::SeqCst) || crate::engine::sandbox_proven(paths, &a.engine.id) => {
+                *self.boxed.lock().unwrap() = None; // nothing was started
+                bail!("The engine could not be started in the Windows sandbox this time ({why}), and Lychnos does not run it without one after it has worked in it. Try again; if it keeps happening, remove the engine in Setup and install it again.");
             }
             Err(_) => {
                 let port = free_port()?;
@@ -615,6 +675,10 @@ impl Server {
         let mut msg = format!("{} is ready · {} context", a.model_name, crate::context::label(a.ctx_size));
         if let Some(n) = &a.note {
             msg.push_str(&format!(" ({n})"));
+        }
+        // It loaded and answered in the sandbox: from now on this engine is never run outside it.
+        if matches!(self.last_sandbox(), Some(Ok(()))) {
+            crate::engine::note_sandbox_proven(paths, &a.engine.id);
         }
         self.set_for_run(app, run, Phase::Ready, msg, a);
         Ok(())
@@ -820,6 +884,15 @@ mod port_tests {
         assert_eq!(super::socket_folder(&[long.clone(), short.clone()]), Some(short.clone()));
         assert_eq!(super::socket_folder(&[wide.clone(), short.clone()]), Some(short));
         assert_eq!(super::socket_folder(&[long, wide]), None);
+        // What the relay passes on to a sandboxed engine.
+        let ok = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nauthorization: Bearer abc\r\nContent-Length: 2";
+        assert!(super::may_pass(ok, "abc"));
+        assert!(!super::may_pass(ok, "abd") && !super::may_pass(ok, ""));
+        assert!(!super::may_pass("POST /v1/chat/completions HTTP/1.1\r\nHost: x", "abc"));
+        assert!(super::may_pass("GET /health HTTP/1.1\r\nHost: 127.0.0.1:5", "abc"));
+        assert!(!super::may_pass("GET /health HTTP/1.1\r\nHost: x\r\nOrigin: https://example.com", "abc"));
+        assert!(!super::may_pass("GET /health HTTP/1.1\r\nSec-Fetch-Mode: no-cors", "abc"));
+        assert!(!super::may_pass("GET /healthz HTTP/1.1\r\nHost: x", "abc") && !super::may_pass("GET / HTTP/1.1", "abc"));
         assert!(super::port_is_ours(port, std::process::id()));
         assert!(!super::port_is_ours(port, std::process::id() + 1));
         drop(l);

@@ -471,6 +471,9 @@ pub async fn generate(
     let mut log = std::fs::File::create(&log_path).context("cannot create the image engine log")?;
     // Inside a Windows sandbox with no network whenever the engine works the same in there.
     let boxed = sandbox_works(paths, engine, work).await;
+    if let (Err(why), true) = (&boxed, crate::engine::sandbox_proven(paths, &engine.id)) {
+        bail!("The image engine could not be started in the Windows sandbox this time ({why}), and Lychnos does not run it without one after it has worked in it. Try again; if it keeps happening, remove the image engine in Setup and install it again.");
+    }
     if let Ok(mut last) = LAST_SANDBOX.lock() {
         *last = Some(boxed.clone());
     }
@@ -495,6 +498,7 @@ pub async fn generate(
             &[],
         )
         .context("cannot start the image engine")?;
+        crate::engine::note_sandbox_proven(paths, &engine.id);
         let (o, e) = (r.stdout.take().context("no output from the image engine")?, r.stderr.take().context("no output from the image engine")?);
         Engine { stdout: Box::pin(tokio::fs::File::from_std(o)), stderr: Box::pin(tokio::fs::File::from_std(e)), process: Process::Boxed(r) }
     } else {

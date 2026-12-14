@@ -240,6 +240,17 @@ because it records the design and security decisions behind each feature. Newest
     in that session (the device check fails, the paths are too long, or Windows refuses to set it up). Low
     ones fixed: leftover socket folders are removed only for windows no longer running, a shorter message for
     an older engine that cannot be read, and its check runs once per session.
+  - **Review of the engines' sandbox as a whole (2026-12-14).** No way was found to force a start outside
+    the sandbox on demand; four weaker points were found and closed. (1) The "never outside the sandbox again"
+    rule only lasted while Lychnos was open, and the image engine had none: it is now a note in the engine's
+    own folder (`sandbox.ok`, which a sandboxed engine can read but not write), written once the engine has
+    worked in the sandbox, and it holds for both engines until the engine is installed again or updated. (2) A
+    socket folder left by an earlier window with the same process number made the next start skip the sandbox:
+    the next free name is used, and a window's own leftovers are removed at start. (3) The relay passed any
+    local connection on to the engine: now only a connection whose first request carries the key, or the
+    keyless health check when it does not come from a web page, so a page in a browser cannot talk to an
+    engine that a model file has taken over. (4) After a refused start Setup no longer says the engine was
+    started without the block.
 - **Documentation pass (2026-12-14):** README, ROADMAP, RELEASING, the notices and the Guide were checked line
   by line against the code and brought up to date.
 
