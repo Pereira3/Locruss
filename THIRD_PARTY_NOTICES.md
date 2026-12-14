@@ -12,6 +12,7 @@ Lychnos is built on open-source software. Thank you to their authors.
 | [image](https://github.com/image-rs/image) | Reading and re-saving attached and created images | MIT or Apache-2.0 |
 | [pdf-extract](https://github.com/jrmuizel/pdf-extract) / lopdf | Reading text, and the page pictures of scanned PDFs, from attached PDFs | MIT |
 | [fax](https://github.com/pdf-rs/fax) | Decoding black-and-white fax-encoded pages of scanned PDFs | MIT |
+| [socket2](https://github.com/rust-lang/socket2) | Connecting to the sandboxed chat engine's socket file | MIT or Apache-2.0 |
 | Other Rust crates listed in `src-tauri/Cargo.lock` (tokio, reqwest, serde, regex, zip, sysinfo, windows, sha2, …) | Backend libraries | Mostly MIT and/or Apache-2.0 |
 | [marked](https://github.com/markedjs/marked) 15 (`ui/vendor/marked.js`) | Renders Markdown in chat answers | MIT |
 | [DOMPurify](https://github.com/cure53/DOMPurify) 3 (`ui/vendor/purify.min.js`) | Sanitizes rendered answers | Apache-2.0 or MPL-2.0 |
