@@ -100,7 +100,8 @@
                 address and what you downloaded, nothing about your chats.</li>
               <li><b>🌐 Web</b>, when you turn it on for a chat: only the search words and the pages the AI opens leave
                 this PC. It is off by default.</li>
-              <li><b>Checking for updates</b>, which you can switch off in Settings.</li>
+              <li><b>Checking for updates</b> of Lychnos (Settings) or of the engines (Setup): only when you press
+                the button, or at start-up if you turn that on in Settings (off by default).</li>
             </ul>
             <p class="muted small">Everything is kept in one folder (Settings shows where), so it is easy to back up or
               delete. Closing Lychnos always stops the AI and frees its memory.</p>
@@ -117,7 +118,8 @@
                 you want images.</dd>
             </dl>
             <p>Each engine comes in builds for different hardware (NVIDIA cards, other graphics cards, or the
-              processor alone). <b>Install recommended</b> in Setup picks the right one for this PC. Engines are
+              processor alone). <b>Install recommended</b> in Setup picks the right one for this PC. <b>Check for
+              engine updates</b> looks for newer versions when you press it. Engines are
               downloaded from their official pages and checked before use; they run only on this PC and are never
               given access to the internet by Lychnos.</p>
           </div>
@@ -137,7 +139,8 @@
             <p>Under <b>Models for each task</b> you choose which model does what: chatting, coding, reading images,
               creating images and editing images. Only one text model is loaded at a time; when another one is set
               for a message, Lychnos loads it (and asks first when the loaded one could also answer).</p>
-            <p class="muted small">You can also add other models from Hugging Face (Setup → Models). Each model has its
+            <p class="muted small">You can also add other models from a Hugging Face link, or from a model file
+              already on this PC (Setup → Models). Each model has its
               own license, shown in Setup; what you make with it is your responsibility.</p>
           </div>
           <div class="card">
@@ -147,7 +150,7 @@
             <p>The buttons under the message box:</p>
             <dl>
               <dt>📎 Attach</dt>
-              <dd>Add text or code files, PDF, Word, Excel, PowerPoint or images (you can also drop files on the window or paste a screenshot).
+              <dd>Add text or code files, PDF (you can choose which pages to send), Word, Excel, PowerPoint, OpenDocument files or images (you can also drop files on the window or paste a screenshot).
                 <b>Reading images</b> needs a model that can see images: many text models can't. Choose one in
                 Setup → Models for each task → <i>Reading images</i>. Reading an image is different from creating one.</dd>
               <dt>&lt;/&gt; Code</dt>
@@ -204,7 +207,7 @@
           <div class="card">
             <h2>Models</h2>
             <p class="muted small">The model is the AI itself. Bigger models are smarter but need more memory and are slower.
-              Only one is loaded at a time.</p>
+              Only one text model is loaded at a time.</p>
             <div id="model-filter" class="model-filter"></div>
             <div id="image-memory-note"></div>
             <div id="models"></div>

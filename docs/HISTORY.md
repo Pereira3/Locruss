@@ -7,6 +7,8 @@ because it records the design and security decisions behind each feature. Newest
 
 | Version | What |
 |---|---|
+| Not yet released (2026-12-09 to 2026-12-14) | Guide tab and corner messages; importing a model file; split models from a Hugging Face link; Excel, PowerPoint and OpenDocument attachments; scanned PDFs as page images; choosing PDF pages; engine updates and re-check of engine files; DuckDuckGo pacing; a second, smaller editing model |
+| 0.1.2 (2026-12-06) | Editing images (FLUX.2 [klein] 4B); demand ratings; fewer model switches |
 | 0.1.1 (released 2026-12-06; in-app update from 0.1.0 verified on another PC) | Attachments (files and images) read in an isolated sandbox; model roles (a model per task); creating images (stable-diffusion.cpp) with memory safeguards; coding chats with their own model and instructions; search across chats; tokens/second; model Verify; more security hardening; redesigned chat bar and Setup |
 | 0.1.0 | Engine install + recommendation, model download, memory/context safeguards, streaming chat, web search with prompt-injection defences, custom models from Hugging Face, signed in-app updates |
 
@@ -34,7 +36,7 @@ because it records the design and security decisions behind each feature. Newest
   describe, fingerprinted (so Verify works) and added to the list as "Added by you". A model split into several
   files is joined into one with `llama-gguf-split`, which ships with the chat engine (run with the engines' env
   scrub, no window, cancellable). Tested: unit tests for names/IDs/parts, and the tool splitting and re-joining
-  an 18.5 GB model; the dialog flow itself was not driven in the app.
+  an 18.5 GB model; the dialog flow itself was not driven in the app (done on 2026-12-14, see below).
 - **Excel (.xlsx) and PowerPoint (.pptx) attachments**, read by the same sandboxed helper as PDF and Word, with
   no new dependency: sheets as tab-separated rows (formula results, dates written as dates, numbers as Excel
   shows them), slides as text. Tested with files saved by Excel and PowerPoint themselves, also through the
@@ -54,14 +56,15 @@ because it records the design and security decisions behind each feature. Newest
   sheet, keeps Excel's own limits per cell and per row, shows dates before March 1900 correctly, leaves
   durations (`[h]:mm`) and very small numbers as stored, and says when a sheet or slide could not be read.
   Left: failures of the joining tool all get the same message (its own error text is not captured); sheet names
-  and slide order follow file numbering, which matches files saved by Office.
+  and slide order follow file numbering, which matches files saved by Office. (The joining tool's message was
+  changed on 2026-12-14, see below.)
 - **Smaller:** unfinished imports (`local-….gguf.part`) are removed at start; experimental engine builds are
-  hidden until "Show advanced options" is clicked under "Other builds".
+  hidden until "Show advanced options" is clicked under "Other builds" / "All builds".
 - **A second model that edits images:** FLUX.2 [klein] 4B (smaller), the same model in a 2.5 GB file (Q4_0, from
   the same pinned repository, Apache-2.0) instead of 4.3 GB. It needs less memory, so a 16 GB PC without a
   graphics card gets a model recommended for editing (before: none). Tried in the real app (create 63 s, edit 129 s at 1024×1024 on built-in
   graphics): the engine peaked at 12.8 GB while editing, under the 15.5 GB it is rated with. The figures for the
-  small picture size are estimated from the file-size difference, not measured. Quality order for recommendations: Z-Image Turbo, FLUX.2 klein, its smaller file,
+  small picture size were first estimated from the file-size difference (measured on 2026-12-14, see below). Quality order for recommendations: Z-Image Turbo, FLUX.2 klein, its smaller file,
   Stable Diffusion 1.5.
 - **More small fixes:** the "can't see images" message is said once per set of attached pictures, not again on
   every chat switch; files attached while an image was being prepared are kept when that image fails to start;
@@ -80,6 +83,107 @@ because it records the design and security decisions behind each feature. Newest
 - **"Use as message"** next to Copy on code blocks in answers: puts the block's text in the message box (after
   what is already there) without sending. Decided against sending in one click: what the AI writes can be shaped
   by a web page it read, and it must only become a message when the user sends it, as with copy and paste.
+
+### More improvements, not yet released (2026-12-14)
+- **Split models from a Hugging Face link.** A complete set of parts (`-00001-of-0000N`, every part present with a
+  published SHA-256, listing pinned to a commit) is offered as one size, marked "In N parts". The parts are
+  downloaded to `models/<id>.parts`, each checked against its fingerprint, joined with the engine's
+  `llama-gguf-split --merge` (the same code as the import), the result is read as a GGUF and its own SHA-256 is
+  stored for "Verify"; then the parts are removed. An interrupted download resumes; parts already complete are
+  kept. Needs an engine installed and about twice the size on disk while joining. Tried in the app with a small
+  public split model (3 parts, 27 MB): look up, add, download, join, verify, delete. Not tried with a
+  multi-gigabyte one.
+- **OpenDocument files** (.odt, .ods, .odp) are read by the sandboxed reader from `content.xml`: paragraphs as
+  lines, table rows as tab-separated lines, sheet and slide headings, dates as stored. Repeated empty cells and
+  hostile repeat counts are bounded like the Excel reader. Checked with files saved by Word, Excel and PowerPoint
+  in OpenDocument format; not with files saved by LibreOffice.
+- **Scanned PDFs.** When a PDF has no text, the sandboxed reader saves the largest picture of each of the first
+  10 pages (JPEG, or 8-bit grey/RGB pixels) as an image attachment "name · page k of n", re-encoded like any
+  image, and tells the user. It stops at the first page it can't convert, so the pictures are always pages 1 to
+  N. Fax-style encodings (CCITT, JBIG2) and JPEG 2000 are not converted and give the old message. Checked with
+  PDFs built by the tests, including through the real sandbox; not with a PDF from a real scanner.
+- **Choosing pages of a PDF.** The helper now writes a PDF's text page by page (only when every page could be
+  read; otherwise as one text, as before). The host keeps that copy as `pages.txt` beside `text.txt`; the
+  attached file shows a button ("All 4 pages") where the user types pages such as `1-5, 8`. `text.txt` is
+  rewritten with only those pages, each under a "--- Page k ---" line, and the model is told which pages it got.
+  Tried in the app: a wrong page number is refused with a message, Escape cancels, and with pages 2 and 4 of a
+  4-page PDF chosen the model listed only the words on those two pages.
+- Not done: web pages that need JavaScript (kept as a known limit, see ROADMAP).
+- **Reading an image, checked in the app (2026-12-14):** with Qwen3-VL 8B downloaded and set for "Reading
+  images", a pasted picture of an invoice made Lychnos switch to it, and it answered with the right invoice
+  number and total (13 s). Development build, not the release build.
+- **Independent review of these four additions (2026-12-14):** no high finding and no security or privacy
+  finding. Fixed: for a PDF with text, nothing else the helper left (page pictures, counts) is kept, so
+  `pages.txt` is only ever the host's own copy, and thumbnails have a 2 MB cap; a PDF is extracted once, not
+  twice; free disk space is checked before joining the parts of a split model, with its own message; a split
+  set no longer shares its ID with a single file of the same name; one row of an OpenDocument sheet has a size
+  budget; a form feed in a PDF's text is no longer taken for a page break; page folders of a scan are removed
+  if adding them fails. Left as known: part files already in the parts folder are trusted on resume (they were
+  verified when downloaded); the scan limits listed in ROADMAP.
+- **Second review, of those fixes only (2026-12-14):** no high and no privacy finding. One medium, fixed: the
+  new ID of a split model could be longer than the list accepts, so the model was "added" but never shown;
+  the ID is short again and adding refuses an ID the list would not accept. Low, fixed: a text of only spaces
+  from the helper counts as no text; sizes are added without overflow; a PDF whose pages hold no real text
+  still gets the page-picture attempt; the page box returns the keyboard to the message only after Enter or
+  Escape. Left as known: sending while a page choice is still being saved sends the earlier choice (fixed the same day, next entry).
+- **Six small fixes (2026-12-14), not independently reviewed:**
+  - Send waits for a page choice that is still being saved.
+  - A scanned page the PDF marks as turned (`/Rotate`, also when inherited) is stored turned.
+  - Excel workbooks that count dates from 1904 (old Mac Excel) show the right dates.
+  - A failed join of a split model says why when it can tell (disk full, a part missing, can't write). The tool's
+    output goes to a file that is read and removed; only fixed sentences are shown.
+  - **Engine updates:** Setup → "Check for engine updates" asks GitHub, only when pressed, and offers "Update to
+    …" per engine; updating stops the engine first. Tried in the app with a spare build.
+  - **Engine files are re-checked:** installing records the size and SHA-256 of every engine file in
+    `engine.json`; before an engine is first run in a session every recorded file must be unchanged and no
+    program or library may have been added. Tried in the app: a planted `version.dll` made the start refuse,
+    and without it the engine started. The record sits in the engine's own folder, so this catches damage and
+    planted files, not someone who can also rewrite the record. Engines installed earlier have no record.
+  - Found while testing: an engine install could fail with "Access is denied" when security software was still
+    checking the unpacked files; the install now waits up to 20 s and retries.
+  - Measured on the processor-only image engine: FLUX.2 [klein] 4B (smaller) at 512 px peaked at 4.45 GB to
+    create (rated 4.5) and 5.05 GB to edit (rated 7), so its small-size figures hold.
+- **Windows file dialog, checked in the app (2026-12-14):** a PDF attached through the real "Open" dialog and
+  a small model file imported through it (copied, fingerprinted, "Verify" passed, then deleted). Dropping a
+  file on the window is not covered by any automated check.
+- **Image engine in the Windows sandbox (2026-12-14).** The image engine now runs in an AppContainer with no
+  capabilities (no network, by Windows), a memory cap and a single process, reading only its own folder, the
+  image model's folder and its work folder. Before the first image of a session Lychnos asks the engine to list
+  its graphics devices inside the sandbox and outside; only if both lists match is the sandbox used, otherwise
+  the engine runs as before (the log's first line says which).
+  - Checked in the app on this PC (Intel graphics, Vulkan): a create (Z-Image Turbo), an edit (FLUX.2 [klein]
+    4B, 137 s, in line with earlier edits) and a Stop part-way all worked with the sandbox on. No outside address
+    was contacted to test it. Not tried: other graphics cards, the CUDA and processor-only builds.
+- **Third review of the day (engine update and small fixes), 2026-12-14:** no high and no security or privacy
+  finding. Two medium, fixed: an engine update could leave no engine installed if the old one was in use or the
+  new one could not be moved into place; the installed engine is now moved aside, only deleted once the new one
+  is complete, and put back on any failure, and an update is refused while a model is being downloaded or
+  imported. Low ones fixed: the join log is always removed and only its end is read; a failed engine test
+  removes the unpacked copy; the update offer stays after a failed update; Send is cancelled when a page choice
+  is refused; `/Rotate` given as 90.0 or by reference; rotation after downscaling; `date1904='1'` and prefixed
+  workbooks. Left: the engine file check runs once per session and shows no progress on very large builds.
+- **Review of the image engine sandbox (2026-12-14):** no high finding. Medium ones, fixed: after an engine
+  update or a model downloaded again in the same session the sandbox was lost (or images failed) until restart,
+  because the read permission was only given once per session, so it is now given before every run; the check
+  that the engine works in the sandbox could wait for ever on an engine that hangs, so it now has a working 30 s
+  limit; one failed check switched the sandbox off for the whole session, so only a success is remembered; an
+  engine update interrupted between its two moves could lose the engine, so the record is now written before
+  the swap, the swap is one move, and an engine left aside is put back at the next start. Low ones fixed: Stop
+  waits until the engine is gone before its work folder is removed; reading the engine's output ends when the
+  engine has; permission is never given through a link. (Both loose ends were closed the same day, see below.) Re-checked in the app after the
+  fixes: engine install, refusal of a planted file, update, and an image created, edited and stopped.
+- **Fax-style scans (2026-12-14):** scanned PDFs whose pages are stored in the black-and-white fax encoding
+  (CCITT Group 4, and one-dimensional Group 3) are now converted to page images, inside the sandboxed reader,
+  with the `fax` library (MIT, no dependencies). Checked with a page encoded by the test itself, not with a
+  file from a real scanner. JBIG2 stays unread.
+- **Pages that need JavaScript (2026-12-14):** a page that carries scripts and comes back with almost no text
+  is now reported to the AI as "builds its content with JavaScript, which Lychnos does not run", so it uses
+  another result. No site code is run. Covered by a test of the rule, not tried on a live site.
+- **Two loose ends of the image engine sandbox (2026-12-14):** Setup now says, under the image engine, whether
+  the last image was made with Windows' network block on (or why not); and sandbox profiles left behind by a run
+  that crashed are removed at the next start.
+- **Documentation pass (2026-12-14):** README, ROADMAP, RELEASING, the notices and the Guide were checked line
+  by line against the code and brought up to date.
 
 ## 0.1.2: editing images, demand ratings, fewer model switches (2026-12-06)
 - **Editing images** with the same image engine (stable-diffusion.cpp `--ref-image`), no new engine. New catalog model

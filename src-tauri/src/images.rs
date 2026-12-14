@@ -466,33 +466,61 @@ pub async fn generate(
     std::fs::write(work.join("prompt.txt"), without_engine_tags(prompt))?;
     let out = work.join("image.png");
 
-    let mut cmd = tokio::process::Command::new(engine.server_exe());
-    crate::server::keep_engine_private(&mut cmd);
-    cmd.args(engine_args(paths, m, plan, work, reference)?);
+    let args = engine_args(paths, m, plan, work, reference)?;
     let log_path = paths.logs().join(if crate::paths::is_preview() { "image-engine-preview.log" } else { "image-engine.log" });
     let mut log = std::fs::File::create(&log_path).context("cannot create the image engine log")?;
-    cmd.current_dir(&engine.bin_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // no console window
-    let mut child = cmd.spawn().context("cannot start the image engine")?;
-    // Its own Windows job: caps its memory, and ends it whenever this job handle closes (Stop, an
-    // error, or Lychnos closing or crashing). Without the cap it is not run at all.
-    #[cfg(windows)]
-    let _job = match child.raw_handle().map(|h| Job::limit(h, plan.memory_limit)) {
-        Some(Ok(job)) => job,
-        _ => {
-            let _ = child.kill().await;
-            bail!("Lychnos couldn't limit the image engine's memory on this PC, so it was not run");
-        }
+    // Inside a Windows sandbox with no network whenever the engine works the same in there.
+    let boxed = sandbox_works(paths, engine, work).await;
+    if let Ok(mut last) = LAST_SANDBOX.lock() {
+        *last = Some(boxed.clone());
+    }
+    {
+        use std::io::Write;
+        let _ = writeln!(log, "[Lychnos] network block by Windows (sandbox): {}", match &boxed {
+            Ok(()) => "on".to_string(),
+            Err(why) => format!("off ({why})"),
+        });
+    }
+    let mut running = if boxed.is_ok() {
+        let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
+        let model_dir = dir(paths, &m.id);
+        let mut r = crate::sandbox::start(
+            &engine.server_exe(),
+            &refs,
+            &engine.bin_dir,
+            &[&engine_dir(paths, engine), &model_dir],
+            work,
+            plan.memory_limit as usize,
+            |name| !crate::server::is_engine_setting(name),
+        )
+        .context("cannot start the image engine")?;
+        let (o, e) = (r.stdout.take().context("no output from the image engine")?, r.stderr.take().context("no output from the image engine")?);
+        Engine { stdout: Box::pin(tokio::fs::File::from_std(o)), stderr: Box::pin(tokio::fs::File::from_std(e)), process: Process::Boxed(r) }
+    } else {
+        let mut cmd = tokio::process::Command::new(engine.server_exe());
+        crate::server::keep_engine_private(&mut cmd);
+        cmd.args(&args);
+        cmd.current_dir(&engine.bin_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        cmd.creation_flags(0x0800_0000); // no console window
+        let mut child = cmd.spawn().context("cannot start the image engine")?;
+        // Its own Windows job: caps its memory, and ends it whenever this job handle closes (Stop, an
+        // error, or Lychnos closing or crashing). Without the cap it is not run at all.
+        let job = match child.raw_handle().map(|h| Job::limit(h, plan.memory_limit)) {
+            Some(Ok(job)) => job,
+            _ => {
+                let _ = child.kill().await;
+                bail!("Lychnos couldn't limit the image engine's memory on this PC, so it was not run");
+            }
+        };
+        let (o, e) = (child.stdout.take().context("no output from the image engine")?, child.stderr.take().context("no output from the image engine")?);
+        Engine { stdout: Box::pin(o), stderr: Box::pin(e), process: Process::Plain(child, job) }
     };
 
     on_progress(Progress::Loading);
-    let mut stdout = child.stdout.take().context("no output from the image engine")?;
-    let mut stderr = child.stderr.take().context("no output from the image engine")?;
     let (mut buf_out, mut buf_err) = ([0u8; 4096], [0u8; 4096]);
     let (mut out_open, mut err_open) = (true, true);
     let mut tracker = Tracker::default();
@@ -503,25 +531,43 @@ pub async fn generate(
             on_progress(p);
         }
     };
-    let status = loop {
+    // When the engine has ended, what is left of its output is read for a moment longer and no more
+    // (another program started at the same instant can hold the output open).
+    let mut ended_at: Option<std::time::Instant> = None;
+    while out_open || err_open {
         if cancel.load(Ordering::SeqCst) {
-            let _ = child.kill().await;
+            running.process.kill().await;
             bail!(download::Cancelled);
         }
+        match ended_at {
+            Some(at) if at.elapsed() > Duration::from_secs(2) => break,
+            None if running.process.ended()?.is_some() => ended_at = Some(std::time::Instant::now()),
+            _ => {}
+        }
         tokio::select! {
-            n = stdout.read(&mut buf_out), if out_open => match n {
+            n = running.stdout.read(&mut buf_out), if out_open => match n {
                 Ok(0) | Err(_) => out_open = false,
                 Ok(n) => handle(&buf_out[..n]),
             },
-            n = stderr.read(&mut buf_err), if err_open => match n {
+            n = running.stderr.read(&mut buf_err), if err_open => match n {
                 Ok(0) | Err(_) => err_open = false,
                 Ok(n) => handle(&buf_err[..n]),
             },
-            s = child.wait(), if !out_open && !err_open => break s?,
             _ = tokio::time::sleep(Duration::from_millis(300)) => {}
         }
+    }
+    // Its output has ended, so it is ending: how it ended.
+    let (ok, status) = loop {
+        if cancel.load(Ordering::SeqCst) {
+            running.process.kill().await;
+            bail!(download::Cancelled);
+        }
+        if let Some(ended) = running.process.ended()? {
+            break ended;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    if !status.success() || !out.exists() {
+    if !ok || !out.exists() {
         bail!(
             "the image engine stopped without an image ({status}). It may have needed more memory than is free: try a \
              smaller shape, close other programs, or use a smaller image model. {}",
@@ -529,6 +575,112 @@ pub async fn generate(
         );
     }
     Ok(out)
+}
+
+/// How the last image was made while Lychnos has been open: in the sandbox, or why not.
+static LAST_SANDBOX: std::sync::Mutex<Option<std::result::Result<(), String>>> = std::sync::Mutex::new(None);
+
+/// For Setup: `None` until an image has been made since Lychnos was opened; then whether Windows
+/// blocked the image engine from the network (`Ok`), or why it could not (`Err`).
+pub fn last_sandbox() -> Option<std::result::Result<(), String>> {
+    LAST_SANDBOX.lock().ok().and_then(|l| l.clone())
+}
+
+/// The running image engine: in the sandbox, or as an ordinary program with its memory capped.
+struct Engine {
+    stdout: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    stderr: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    process: Process,
+}
+
+enum Process {
+    Boxed(crate::sandbox::Running),
+    Plain(tokio::process::Child, #[allow(dead_code)] Job),
+}
+
+impl Process {
+    async fn kill(&mut self) {
+        match self {
+            Process::Boxed(r) => r.kill(),
+            Process::Plain(child, _) => {
+                let _ = child.kill().await;
+            }
+        }
+    }
+
+    /// Whether it ended well and how to describe the way it ended; `None` while it runs.
+    fn ended(&mut self) -> Result<Option<(bool, String)>> {
+        Ok(match self {
+            Process::Boxed(r) => r.try_wait().map(|code| (code == 0, format!("exit code: {code:#x}"))),
+            Process::Plain(child, _) => child.try_wait()?.map(|s| (s.success(), s.to_string())),
+        })
+    }
+}
+
+fn engine_dir(paths: &Paths, engine: &Installed) -> PathBuf {
+    paths.engines().join(&engine.id)
+}
+
+/// Whether the image engine can be run inside the Windows sandbox on this PC: it must start there
+/// and see exactly the graphics devices it sees outside (otherwise it would quietly work without the
+/// graphics card, many times slower). Found out once for each installed engine while Lychnos is open;
+/// the reason is given when it can't.
+async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path) -> std::result::Result<(), String> {
+    static KNOWN: std::sync::Mutex<Vec<(String, std::result::Result<(), String>)>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{}|{}", engine_dir(paths, engine).display(), engine.installed_at);
+    if let Some(known) = KNOWN.lock().ok().and_then(|k| k.iter().find(|(id, _)| *id == key).map(|(_, r)| r.clone())) {
+        return known;
+    }
+    let (exe, bin, dir, work) = (engine.server_exe(), engine.bin_dir.clone(), engine_dir(paths, engine), work.to_path_buf());
+    let found = tokio::task::spawn_blocking(move || -> Result<()> {
+        let outside = crate::engine::probe(&exe)?;
+        let arg = std::ffi::OsString::from("--list-devices");
+        let mut r = crate::sandbox::start(&exe, &[arg.as_os_str()], &bin, &[&dir], &work, 2 << 30, |name| !crate::server::is_engine_setting(name))?;
+        let (out, err) = (r.stdout.take().context("no output")?, r.stderr.take().context("no output")?);
+        // Each stream is read on a thread of its own, so a full one can't stall the program and a
+        // program that hangs can't stall this: the wait below has a limit.
+        let read = |mut from: std::fs::File| {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut from, &mut bytes);
+                String::from_utf8_lossy(&bytes).to_string()
+            })
+        };
+        let (out, err) = (read(out), read(err));
+        let started = std::time::Instant::now();
+        let code = loop {
+            if let Some(code) = r.try_wait() {
+                break code;
+            }
+            if started.elapsed() > Duration::from_secs(30) {
+                r.kill();
+                bail!("the engine did not answer in the sandbox");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let text = format!("{}\n{}", out.join().unwrap_or_default(), err.join().unwrap_or_default());
+        if code != 0 {
+            bail!("the engine does not start in the sandbox (code {code:#x})");
+        }
+        let inside = crate::engine::devices_in(&text)?;
+        // Compared by name: the free memory printed beside a device changes from moment to moment.
+        let names = |d: &[String]| d.iter().map(|x| x.split(" (").next().unwrap_or(x).trim().to_string()).collect::<Vec<_>>();
+        if names(&inside) != names(&outside) {
+            bail!("the engine does not see the same graphics devices in the sandbox ({} instead of {})", inside.len(), outside.len());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r.map_err(|e| format!("{e:#}")));
+    // Only a success is remembered: a failure may be passing (a busy graphics card), so the next
+    // image tries again.
+    if found.is_ok() {
+        if let Ok(mut k) = KNOWN.lock() {
+            k.push((key, Ok(())));
+        }
+    }
+    found
 }
 
 /// A Windows job for one run of the image engine (see `generate`). Kept as an integer so the

@@ -113,6 +113,10 @@ pub struct HfFile {
     pub added_as: Option<String>,
     #[serde(skip)]
     pub sha256: Option<String>,
+    /// For a model published in several files: how many (shown in the list), and the parts.
+    pub part_count: usize,
+    #[serde(skip)]
+    pub parts: Vec<models::Part>,
 }
 
 #[derive(Serialize, Debug)]
@@ -121,7 +125,7 @@ pub struct Lookup {
     pub repo: String,
     pub license: Option<String>,
     pub files: Vec<HfFile>,
-    /// Very large models split into several files are not supported yet.
+    /// Files of split models that could not be offered (a part is missing or has no fingerprint).
     pub split_files_skipped: usize,
     /// The file the link pointed at, if any.
     pub preselect: Option<String>,
@@ -194,7 +198,9 @@ pub async fn lookup(
         .filter(|f| f.kind == "file" && f.path.to_lowercase().ends_with(".gguf"))
         .filter(|f| !f.path.rsplit('/').next().unwrap_or("").to_lowercase().starts_with("mmproj"))
         .collect();
-    let split_files_skipped = ggufs.iter().filter(|f| SPLIT.is_match(&f.path)).count();
+    // Very large models come in several files: each complete set is offered as one model.
+    let sets = split_sets(&ggufs, pinned.is_some());
+    let split_files_skipped = ggufs.iter().filter(|f| SPLIT.is_match(&f.path)).count() - sets.iter().map(|s| s.len()).sum::<usize>();
     // A vision add-on: prefer 16-bit (best size/quality), and only with a published fingerprint.
     let mmproj = ["f16", "bf16", "f32", ""].iter().find_map(|pref| {
         files.iter().find(|f| {
@@ -228,14 +234,35 @@ pub async fn lookup(
                 need_gb: (need * 10.0).round() / 10.0,
                 fit,
                 fit_note,
+                part_count: 0,
+                parts: vec![],
                 recommended: false,
                 sha256: f.sha256(),
             }
         })
         .collect();
+    out.extend(sets.into_iter().filter(|set| !unsupported_format(&quant_of(&unsplit(&set[0].file)))).map(|set| {
+        let size = set.iter().fold(0u64, |a, p| a.saturating_add(p.bytes));
+        let need = size as f64 / GB + OVERHEAD_GB;
+        let (fit, fit_note) = models::fit(need, hw, build, experts);
+        let first = set[0].file.clone();
+        HfFile {
+            quant: quant_of(&unsplit(&first)),
+            added_as: added.iter().find(|m| m.repo == *repo && m.file.as_deref() == Some(&first)).map(|m| m.id.clone()),
+            path: first,
+            size_bytes: size,
+            need_gb: (need * 10.0).round() / 10.0,
+            fit,
+            fit_note,
+            part_count: set.len(),
+            parts: set,
+            recommended: false,
+            sha256: None,
+        }
+    }));
     if out.is_empty() {
         bail!(if split_files_skipped > 0 {
-            "This model is only available split into several files, which Lychnos doesn't support yet. Try a smaller version of it.".to_string()
+            "This model is only available split into several files, and a part is missing or can't be verified. Try a smaller version of it.".to_string()
         } else {
             format!(
                 "{repo} has no GGUF files. Lychnos needs models in GGUF format: search Hugging Face for \"{} GGUF\".",
@@ -273,6 +300,30 @@ pub async fn lookup(
 
 /// Mixture-of-experts models (e.g. "30B-A3B", gpt-oss, Mixtral), going by the repository name: they
 /// stay fast when partly in normal memory.
+/// "dir/Name-Q4_K_M-00001-of-00003.gguf" → "dir/Name-Q4_K_M.gguf".
+fn unsplit(path: &str) -> String {
+    SPLIT.replace(path, ".gguf").to_string()
+}
+
+/// The complete sets of split files in a repository: every part from 1 to N present, each with a
+/// published fingerprint, in order. Only when the listing is pinned to a version.
+fn split_sets(ggufs: &[&RepoFile], pinned: bool) -> Vec<Vec<models::Part>> {
+    static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)-(\d{5})-of-(\d{5})\.gguf$").unwrap());
+    let mut sets: std::collections::BTreeMap<(String, usize), Vec<(usize, &RepoFile)>> = Default::default();
+    for f in ggufs.iter().filter(|_| pinned) {
+        let Some(c) = NUMBERS.captures(&f.path) else { continue };
+        let (Ok(i), Ok(n)) = (c[1].parse::<usize>(), c[2].parse::<usize>()) else { continue };
+        sets.entry((unsplit(&f.path).to_lowercase(), n)).or_default().push((i, *f));
+    }
+    sets.into_iter()
+        .filter_map(|((_, n), mut files)| {
+            files.sort_by_key(|(i, _)| *i);
+            let complete = (2..=200).contains(&n) && files.len() == n && files.iter().enumerate().all(|(k, (i, f))| *i == k + 1 && f.sha256().is_some());
+            complete.then(|| files.iter().map(|(_, f)| models::Part { file: f.path.clone(), sha256: f.sha256().unwrap_or_default(), bytes: f.bytes() }).collect())
+        })
+        .collect()
+}
+
 fn is_moe(repo: &str) -> bool {
     static MOE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)(-a\d+(\.\d+)?b|moe|gpt-oss|mixtral)").expect("valid regex"));
@@ -291,7 +342,8 @@ pub fn to_model(
     let short = short.strip_suffix("-GGUF").or_else(|| short.strip_suffix("-gguf")).unwrap_or(short);
     let gb = f.size_bytes as f64 / GB;
     CatalogModel {
-        id: custom_id(repo, &f.path),
+        // A split set never shares its ID with a single file of the same name in the same repository.
+        id: custom_id(repo, &if f.parts.is_empty() { f.path.clone() } else { format!("parts/{}", unsplit(&f.path)) }),
         name: format!("{short} · {}", f.quant),
         repo: repo.to_string(),
         quant: Some(f.quant.clone()),
@@ -306,6 +358,8 @@ pub fn to_model(
         file: Some(f.path.clone()),
         revision: revision.map(str::to_string),
         sha256: f.sha256.clone(),
+        // Parts only with a pinned version (they could not be verified otherwise).
+        parts: if revision.is_some() { f.parts.clone() } else { vec![] },
         custom: true,
         moe: is_moe(repo),
         // Only with a pinned version, like the model file.
@@ -316,6 +370,42 @@ pub fn to_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_models_are_offered_only_as_complete_verified_sets() {
+        let file = |path: &str, sha: bool| RepoFile {
+            kind: "file".into(),
+            path: path.into(),
+            size: 10,
+            lfs: sha.then(|| models::Lfs { oid: "a".repeat(64), size: 1000 }),
+        };
+        let files = [
+            file("big-Q4_K_M-00002-of-00003.gguf", true),
+            file("big-Q4_K_M-00001-of-00003.gguf", true),
+            file("big-Q4_K_M-00003-of-00003.gguf", true),
+            file("big-Q8_0-00001-of-00002.gguf", true), // part 2 is missing
+            file("dir/other-Q6_K-00001-of-00002.gguf", true),
+            file("dir/other-Q6_K-00002-of-00002.gguf", false), // no fingerprint
+            file("small-Q4_K_M.gguf", true),
+        ];
+        let refs: Vec<&RepoFile> = files.iter().collect();
+        let sets = split_sets(&refs, true);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].iter().map(|p| p.file.as_str()).collect::<Vec<_>>(), ["big-Q4_K_M-00001-of-00003.gguf", "big-Q4_K_M-00002-of-00003.gguf", "big-Q4_K_M-00003-of-00003.gguf"]);
+        assert_eq!(sets[0].iter().map(|p| p.bytes).sum::<u64>(), 3000);
+        // Without a pinned version nothing split is offered.
+        assert!(split_sets(&refs, false).is_empty());
+        assert_eq!(unsplit("dir/Name-Q4_K_M-00001-of-00003.gguf"), "dir/Name-Q4_K_M.gguf");
+        assert_eq!(quant_of(&unsplit("big-Q4_K_M-00001-of-00003.gguf")), "Q4_K_M");
+        // The model's ID does not depend on which part number is in the name, and is a safe file name.
+        let id = custom_id("owner/Big-GGUF", &unsplit("big-Q4_K_M-00001-of-00003.gguf"));
+        assert!(models::valid_id(&id) && !id.contains("00001"), "{id}");
+        // As `to_model` builds it: short even for long names, and not the ID of a single file of the same name.
+        let long = "huihui-ai_Llama-3.3-70B-Instruct-abliterated-Q8_0-00001-of-00003.gguf";
+        let split = custom_id("bartowski/huihui-ai_Llama-3.3-70B-Instruct-abliterated-GGUF", &format!("parts/{}", unsplit(long)));
+        let single = custom_id("bartowski/huihui-ai_Llama-3.3-70B-Instruct-abliterated-GGUF", &unsplit(long));
+        assert!(models::valid_id(&split) && split != single && split.contains("q8-0"), "{split}");
+    }
 
     #[test]
     fn understands_links() {

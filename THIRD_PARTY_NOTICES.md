@@ -10,7 +10,8 @@ Lychnos is built on open-source software. Thank you to their authors.
 | [scraper](https://github.com/rust-scraper/scraper) / html5ever | Reading web pages (finding hidden content) | ISC / MIT or Apache-2.0 |
 | [jiff](https://github.com/BurntSushi/jiff) | Dates and times | MIT or Unlicense |
 | [image](https://github.com/image-rs/image) | Reading and re-saving attached and created images | MIT or Apache-2.0 |
-| [pdf-extract](https://github.com/jrmuizel/pdf-extract) / lopdf | Reading text from attached PDFs | MIT |
+| [pdf-extract](https://github.com/jrmuizel/pdf-extract) / lopdf | Reading text, and the page pictures of scanned PDFs, from attached PDFs | MIT |
+| [fax](https://github.com/pdf-rs/fax) | Decoding black-and-white fax-encoded pages of scanned PDFs | MIT |
 | Other Rust crates listed in `src-tauri/Cargo.lock` (tokio, reqwest, serde, regex, zip, sysinfo, windows, sha2, …) | Backend libraries | Mostly MIT and/or Apache-2.0 |
 | [marked](https://github.com/markedjs/marked) 15 (`ui/vendor/marked.js`) | Renders Markdown in chat answers | MIT |
 | [DOMPurify](https://github.com/cure53/DOMPurify) 3 (`ui/vendor/purify.min.js`) | Sanitizes rendered answers | Apache-2.0 or MPL-2.0 |
@@ -31,9 +32,9 @@ The license header of each bundled UI library is kept at the top of its file.
 
 | Component | Source | License |
 |---|---|---|
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server` and its libraries) | Official GitHub releases | MIT |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`, `llama-gguf-split` and their libraries) | Official GitHub releases | MIT |
 | [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (`sd-cli` and its libraries) | Official GitHub releases | MIT |
-| AI models (Qwen3, Gemma 3, gpt-oss, Mistral Small, or any the user adds) | Hugging Face | Each model has its own license, shown in the Setup tab. Notably, Gemma models are under Google's *Gemma Terms of Use*. |
+| AI models (Qwen3, Qwen3-VL, Qwen3-Coder, Qwen2.5-Coder, Gemma 3, gpt-oss, Mistral Small, or any the user adds or imports) | Hugging Face | Each model has its own license, shown in the Setup tab. Notably, Gemma models are under Google's *Gemma Terms of Use*. |
 | Image models (Z-Image Turbo, FLUX.2 [klein] 4B, Stable Diffusion 1.5) | Hugging Face | Z-Image Turbo: Apache-2.0. FLUX.2 [klein] 4B by Black Forest Labs: Apache-2.0 (only the 4B model is used; the 9B model has a non-commercial license and is not offered), with its Qwen3-4B text encoder (Alibaba, Apache-2.0) and FLUX.2 VAE (Apache-2.0). Stable Diffusion 1.5: CreativeML OpenRAIL-M (with use restrictions). Shown in the Setup tab. |
 
 Model names are used only to identify the models. FLUX is a trademark of Black Forest Labs; Lychnos is not

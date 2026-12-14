@@ -220,6 +220,9 @@ select.chip { padding: 0 8px; color: var(--text); background: var(--panel-2); }
 .att .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att.reading { color: var(--muted); font-style: italic; }
 .att .att-info { color: var(--muted); white-space: nowrap; }
+.att .att-pages { border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; font-size: 12px; white-space: nowrap; color: inherit; }
+.att .att-pages:hover, .att .att-pages:focus-visible { border-color: var(--accent); }
+.att .att-pages-input { width: 92px; font: inherit; font-size: 12px; padding: 1px 6px; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg); color: inherit; }
 .att button { border: none; background: none; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 13px; }
 /* Tips and errors about the message bar: a line above it, in the interface's colours. */
 .composer-hint { display: flex; align-items: flex-start; gap: 8px; margin: 8px max(16px, calc((100% - 820px) / 2)) 0; padding: 7px 8px 7px 12px;

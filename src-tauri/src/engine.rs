@@ -208,6 +208,111 @@ pub struct Installed {
     pub installed_at: String,
     /// Devices the engine reported, e.g. "Vulkan0: Intel(R) Arc(TM) ... (16384 MiB)".
     pub devices: Vec<String>,
+    /// Every file of the engine as it was installed (empty for engines installed before this
+    /// existed): checked again before the engine is first run each time Lychnos is open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileMark>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FileMark {
+    /// Path inside the engine's folder, with forward slashes.
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+fn sha256_of(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = io::Read::read(&mut file, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The files under `dir` (not `engine.json`, not links), as relative paths.
+fn files_under(dir: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d)? {
+            let p = e?.path();
+            if crate::paths::is_link(&p) {
+                bail!("{} is a link", p.display());
+            }
+            if p.is_dir() {
+                todo.push(p);
+            } else if p != dir.join("engine.json") {
+                out.push(p.strip_prefix(dir)?.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn mark_files(dir: &Path) -> Result<Vec<FileMark>> {
+    files_under(dir)?
+        .into_iter()
+        .map(|path| {
+            let full = dir.join(&path);
+            Ok(FileMark { bytes: fs::metadata(&full)?.len(), sha256: sha256_of(&full)?, path })
+        })
+        .collect()
+}
+
+/// Compares the engine's folder with what was recorded when it was installed: every recorded file
+/// must be there unchanged, and no program or library may have been added.
+fn unchanged(dir: &Path, files: &[FileMark]) -> Result<()> {
+    let now = files_under(dir)?;
+    for extra in now.iter().filter(|p| !files.iter().any(|f| f.path == **p)) {
+        let lower = extra.to_lowercase();
+        if [".exe", ".dll", ".bat", ".cmd", ".com", ".ps1"].iter().any(|x| lower.ends_with(x)) {
+            bail!("{extra} was added after the engine was installed");
+        }
+    }
+    for f in files {
+        let full = dir.join(&f.path);
+        let same = fs::metadata(&full).is_ok_and(|m| m.is_file() && m.len() == f.bytes) && sha256_of(&full).is_ok_and(|h| h == f.sha256);
+        if !same {
+            bail!("{} is missing or has changed since the engine was installed", f.path);
+        }
+    }
+    Ok(())
+}
+
+/// Before an engine is run: its files must be as they were installed. Checked once for each engine
+/// while Lychnos is open (it reads every file, which takes a moment for the larger engines).
+pub fn check_unchanged(paths: &Paths, info: &Installed) -> Result<()> {
+    static CHECKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    if info.files.is_empty() {
+        return Ok(());
+    }
+    let key = format!("{}|{}|{}", build_dir(paths, &info.id).display(), info.installed_at, info.files.len());
+    if CHECKED.lock().is_ok_and(|c| c.contains(&key)) {
+        return Ok(());
+    }
+    let dir = build_dir(paths, &info.id);
+    let check = || unchanged(&dir, &info.files);
+    // Reading the files blocks: let the other tasks of the app go on meanwhile.
+    let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if multi { tokio::task::block_in_place(check) } else { check() }?;
+    if let Ok(mut c) = CHECKED.lock() {
+        c.push(key);
+    }
+    Ok(())
+}
+
+/// The newest version available for a build (asks GitHub).
+pub async fn latest_version(http: &reqwest::Client, build: &Build) -> Result<String> {
+    Ok(find_release(http, build).await?.0)
 }
 
 impl Installed {
@@ -297,6 +402,92 @@ async fn find_release(http: &reqwest::Client, build: &Build) -> Result<(String, 
     bail!("no recent {} release contains a '{}' build", build.engine, build.label)
 }
 
+/// Moves a folder, waiting for security software: it often holds freshly unpacked programs open
+/// for a moment while it checks them, and Windows then refuses the move.
+async fn move_dir(from: &Path, to: &Path, tries: u32) -> io::Result<()> {
+    let mut moved = fs::rename(from, to);
+    for _ in 0..tries {
+        if moved.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        moved = fs::rename(from, to);
+    }
+    moved
+}
+
+/// Tests the unpacked build and puts it in place of the installed one, which is only deleted once
+/// the new one is complete (it is moved aside first, and moved back if anything fails).
+async fn place(app: &AppHandle, paths: &Paths, build: &Build, id: &str, task: &str, staging: &Path, version: String) -> Result<Installed> {
+    let exe = find_file(staging, build.exe).ok_or_else(|| anyhow!("the download does not contain {}", build.exe))?;
+    let rel_bin = exe.parent().unwrap().strip_prefix(staging)?.to_path_buf();
+
+    emit(app, task, "Testing the engine", 0, 0);
+    let devices = {
+        let exe = exe.clone();
+        tokio::task::spawn_blocking(move || probe(&exe)).await?.context("the engine was downloaded but could not be run to test it")?
+    };
+    if build.uses_gpu && devices.is_empty() {
+        bail!(
+            "the {} engine runs, but found no usable GPU (the graphics driver may be missing or too old)",
+            build.label
+        );
+    }
+
+    // Everything that can fail is done on the unpacked copy; putting it in place is then one move.
+    let final_dir = build_dir(paths, id);
+    emit(app, task, "Recording the engine's files", 0, 0);
+    let dir = staging.to_path_buf();
+    let files = tokio::task::spawn_blocking(move || mark_files(&dir)).await??;
+    let info = Installed { id: id.into(), version, bin_dir: final_dir.join(rel_bin), installed_at: crate::chats::now(), devices, files };
+    write_atomic(&staging.join("engine.json"), serde_json::to_string_pretty(&info)?.as_bytes())?;
+
+    let old = old_dir(paths, id);
+    if old.exists() {
+        fs::remove_dir_all(&old)?;
+    }
+    let had_old = final_dir.exists();
+    if had_old {
+        // Windows refuses this while one of the engine's programs is running, and nothing is lost.
+        move_dir(&final_dir, &old, 4).await.context(
+            "the installed engine is in use, so it was not replaced. Wait for the answer, image or model import to finish, stop the model, and try again",
+        )?;
+    }
+    match move_dir(staging, &final_dir, 40).await {
+        Ok(()) => {
+            let _ = fs::remove_dir_all(&old);
+            Ok(info)
+        }
+        Err(e) => {
+            if had_old {
+                let _ = move_dir(&old, &final_dir, 10).await;
+            }
+            Err(anyhow!(e).context("the engine was downloaded but could not be put in place (security software may still be checking it; try again in a minute)"))
+        }
+    }
+}
+
+fn old_dir(paths: &Paths, id: &str) -> PathBuf {
+    paths.engines().join(format!("{id}.old"))
+}
+
+/// At start: an engine that was moved aside for an update that never finished (Lychnos closed or
+/// crashed in between) is put back; one whose update did finish is removed.
+pub fn recover(paths: &Paths) {
+    for build in BUILDS {
+        let (dir, old) = (build_dir(paths, build.id), old_dir(paths, build.id));
+        if !old.is_dir() || crate::paths::is_link(&old) {
+            continue;
+        }
+        if dir.join("engine.json").exists() {
+            let _ = fs::remove_dir_all(&old);
+        } else {
+            let _ = fs::remove_dir_all(&dir);
+            let _ = fs::rename(&old, &dir);
+        }
+    }
+}
+
 /// Downloads, unpacks and tests a build. On success it is ready to use.
 pub async fn install(
     app: &AppHandle,
@@ -333,35 +524,13 @@ pub async fn install(
         tokio::task::spawn_blocking(move || unzip(&zp, &st)).await??;
     }
 
-    let exe = find_file(&staging, build.exe).ok_or_else(|| anyhow!("the download does not contain {}", build.exe))?;
-    let rel_bin = exe.parent().unwrap().strip_prefix(&staging)?.to_path_buf();
-
-    emit(app, &task, "Testing the engine", 0, 0);
-    let devices = {
-        let exe = exe.clone();
-        tokio::task::spawn_blocking(move || probe(&exe)).await??
-    };
-    if build.uses_gpu && devices.is_empty() {
+    // From here on a failure leaves nothing half-installed: the unpacked copy is removed and an
+    // engine that was already installed stays (or is put back) as it was.
+    let placed = place(app, paths, build, id, &task, &staging, version).await;
+    if placed.is_err() {
         let _ = fs::remove_dir_all(&staging);
-        bail!(
-            "the {} engine runs, but found no usable GPU (the graphics driver may be missing or too old)",
-            build.label
-        );
     }
-
-    let final_dir = build_dir(paths, id);
-    if final_dir.exists() {
-        fs::remove_dir_all(&final_dir)?;
-    }
-    fs::rename(&staging, &final_dir)?;
-    let info = Installed {
-        id: id.into(),
-        version,
-        bin_dir: final_dir.join(rel_bin),
-        installed_at: crate::chats::now(),
-        devices,
-    };
-    write_atomic(&final_dir.join("engine.json"), serde_json::to_string_pretty(&info)?.as_bytes())?;
+    let info = placed?;
     for asset in &assets {
         let _ = fs::remove_file(downloads.join(&asset.name));
     }
@@ -409,7 +578,7 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Runs `<engine> --list-devices`: proves the engine starts on this PC and returns
 /// the GPUs it can use (empty for the CPU build).
-fn probe(exe: &Path) -> Result<Vec<String>> {
+pub(crate) fn probe(exe: &Path) -> Result<Vec<String>> {
     let mut cmd = Command::new(exe);
     cmd.arg("--list-devices");
     // Run from its own folder, so its libraries are only ever loaded from there.
@@ -436,6 +605,11 @@ fn probe(exe: &Path) -> Result<Vec<String>> {
             tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
         );
     }
+    devices_in(&text)
+}
+
+/// The graphics devices in what an engine prints for `--list-devices`.
+pub(crate) fn devices_in(text: &str) -> Result<Vec<String>> {
     // Device lines look like "  Vulkan0: Intel(R) Arc(TM) Graphics (16384 MiB, 15000 MiB free)"
     // (llama.cpp) or "Vulkan0<TAB>Intel(R) Arc(TM) Graphics" (stable-diffusion.cpp).
     let re = Regex::new(r"^\s*([A-Za-z]+\d+)(?::\s+|\t)(.+)$")?;
@@ -456,6 +630,43 @@ pub fn no_window(cmd: &mut Command) {
     }
     #[cfg(not(windows))]
     let _ = cmd;
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn changed_engine_files_are_noticed() {
+        let dir = std::env::temp_dir().join(format!("lychnos-engine-files-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(dir.join("bin/llama-server.exe"), b"program").unwrap();
+        fs::write(dir.join("bin/ggml.dll"), b"library").unwrap();
+        fs::write(dir.join("engine.json"), b"{}").unwrap();
+        let marks = mark_files(&dir).unwrap();
+        assert_eq!(marks.iter().map(|m| m.path.as_str()).collect::<Vec<_>>(), ["bin/ggml.dll", "bin/llama-server.exe"]);
+        assert_eq!(marks[0].sha256.len(), 64);
+        assert!(unchanged(&dir, &marks).is_ok());
+        // The engine's own notes and a rewritten engine.json are not a change.
+        fs::write(dir.join("bin/notes.txt"), b"x").unwrap();
+        fs::write(dir.join("engine.json"), b"{\"a\":1}").unwrap();
+        assert!(unchanged(&dir, &marks).is_ok());
+        // A library added beside the program is.
+        fs::write(dir.join("bin/version.DLL"), b"planted").unwrap();
+        assert!(unchanged(&dir, &marks).unwrap_err().to_string().contains("was added"));
+        fs::remove_file(dir.join("bin/version.DLL")).unwrap();
+        // So is a changed file (same size), and a missing one.
+        fs::write(dir.join("bin/ggml.dll"), b"librarY").unwrap();
+        assert!(unchanged(&dir, &marks).unwrap_err().to_string().contains("ggml.dll"));
+        fs::remove_file(dir.join("bin/ggml.dll")).unwrap();
+        assert!(unchanged(&dir, &marks).is_err());
+        // An engine installed before files were recorded still loads and is not refused.
+        let old: Installed = serde_json::from_str(r#"{"id":"x","version":"b1","binDir":"C:/x","installedAt":"t","devices":[]}"#).unwrap();
+        assert!(old.files.is_empty());
+        assert!(check_unchanged(&Paths::new(dir.clone()), &old).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

@@ -99,6 +99,25 @@ pub fn remove_profile() {
     }
 }
 
+/// At start: removes sandbox profiles left by a run that crashed (a profile is normally deleted when
+/// its run ends). Windows keeps a folder per profile, named after it, which is how they are found.
+/// Ones younger than an hour are left: a second Lychnos window may be using them.
+pub fn remove_leftover_profiles() {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let Ok(entries) = std::fs::read_dir(Path::new(&local).join("Packages")) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let ours = name.strip_prefix(NAME).and_then(|rest| rest.strip_prefix('.')).is_some_and(|hex| hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()));
+        let old = e.metadata().and_then(|m| m.created()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(3600));
+        if ours && old {
+            let wide_name = wide(OsStr::new(&name));
+            unsafe {
+                let _ = DeleteAppContainerProfile(PCWSTR(wide_name.as_ptr()));
+            }
+        }
+    }
+}
+
 /// Lets sandboxes read and run Lychnos's own program file (granted to "all application packages",
 /// as Windows does for programs in Program Files), once per app run. A sandbox gets nothing else.
 fn allow_sandboxes_to_run(exe: &Path) -> Result<()> {
@@ -202,6 +221,213 @@ fn quote(arg: &OsStr) -> Vec<u16> {
     out.extend(std::iter::repeat_n(b'\\' as u16, backslashes));
     out.push(b'"' as u16);
     out
+}
+
+/// Lets every sandbox read (and run programs from) a folder that holds nothing private: an engine's
+/// program files, a downloaded model. Granted to "all application packages", every time: the folder
+/// may have been replaced since (an engine update, a model downloaded again), and granting twice
+/// changes nothing. Never through a link, which would put the entry on some other folder.
+fn allow_sandboxes_to_read(dir: &Path) -> Result<()> {
+    if crate::paths::is_link(dir) {
+        bail!("{} is a link", dir.display());
+    }
+    let all_packages = wide(OsStr::new("S-1-15-2-1"));
+    let mut sid = PSID::default();
+    unsafe {
+        windows::Win32::Security::Authorization::ConvertStringSidToSidW(PCWSTR(all_packages.as_ptr()), &mut sid)?;
+    }
+    let r = grant(dir, sid, FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0, true);
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(sid.0)));
+    }
+    r
+}
+
+/// A program running in the sandbox whose output can be read while it runs. It is ended by `kill`,
+/// or when this is dropped (also when Lychnos closes or crashes: the job handle closes with it).
+pub struct Running {
+    // Dropped in this order: the job (which ends the program), then the sandbox's profile.
+    process: std::os::windows::io::OwnedHandle,
+    job: std::os::windows::io::OwnedHandle,
+    _container: Container,
+    pub stdout: Option<std::fs::File>,
+    pub stderr: Option<std::fs::File>,
+}
+
+// The only thing in it that is not already sendable is the sandbox's identity (a pointer Windows
+// allocated), which is only ever freed, once, when this is dropped.
+unsafe impl Send for Running {}
+
+impl Running {
+    /// The exit code, once it has ended.
+    pub fn try_wait(&self) -> Option<u32> {
+        use std::os::windows::io::AsRawHandle;
+        let h = HANDLE(self.process.as_raw_handle());
+        unsafe {
+            if WaitForSingleObject(h, 0) != WAIT_OBJECT_0 {
+                return None;
+            }
+            let mut code = 0u32;
+            GetExitCodeProcess(h, &mut code).ok().map(|_| code)
+        }
+    }
+
+    /// Ends it and waits (up to 5 s) until it is really gone, so its folder can be removed.
+    pub fn kill(&self) {
+        use std::os::windows::io::AsRawHandle;
+        unsafe {
+            let _ = TerminateJobObject(HANDLE(self.job.as_raw_handle()), 1);
+            let _ = WaitForSingleObject(HANDLE(self.process.as_raw_handle()), 5000);
+        }
+    }
+}
+
+/// Starts `exe args…` in the sandbox (no network, by Windows) and returns at once.
+/// - `readable`: folders with nothing private that it may read and run programs from.
+/// - `work_dir`: the only folder it can write to (and read anything private from).
+/// - `memory`: the most memory it may use, in bytes.
+/// - `keep_env`: which of Lychnos's own environment variables it is given.
+pub fn start(
+    exe: &Path,
+    args: &[&OsStr],
+    cwd: &Path,
+    readable: &[&Path],
+    work_dir: &Path,
+    memory: usize,
+    keep_env: impl Fn(&str) -> bool,
+) -> Result<Running> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::{SetHandleInformation, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
+    use windows::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows::Win32::System::Pipes::CreatePipe;
+    use windows::Win32::System::Threading::{CREATE_UNICODE_ENVIRONMENT, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES};
+
+    for dir in readable {
+        allow_sandboxes_to_read(dir).with_context(|| format!("cannot let the sandbox read {}", dir.display()))?;
+    }
+    let container = new_container().context("cannot create the sandbox")?;
+    grant(work_dir, container.sid, FILE_ALL_ACCESS.0, true).context("cannot prepare the sandbox")?;
+
+    let mut cmdline: Vec<u16> = quote(exe.as_os_str());
+    for a in args {
+        cmdline.push(b' ' as u16);
+        cmdline.extend(quote(a));
+    }
+    cmdline.push(0);
+    let app = wide(exe.as_os_str());
+    let cwd = wide(cwd.as_os_str());
+    // Its environment: Lychnos's own, without what `keep_env` leaves out ("NAME=value\0…\0").
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+        std::env::vars_os().filter(|(k, _)| !k.is_empty() && keep_env(&k.to_string_lossy())).collect();
+    vars.sort_by_key(|(k, _)| k.to_string_lossy().to_uppercase());
+    let mut env: Vec<u16> = Vec::new();
+    for (k, v) in &vars {
+        env.extend(k.encode_wide());
+        env.push(b'=' as u16);
+        env.extend(v.encode_wide());
+        env.push(0);
+    }
+    env.extend([0, 0]);
+
+    unsafe {
+        // Two pipes for what it prints. Only their writing ends are handed to it.
+        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: true.into() };
+        let pipe = || -> Result<(OwnedHandle, OwnedHandle)> {
+            let (mut r, mut w) = (HANDLE::default(), HANDLE::default());
+            CreatePipe(&mut r, &mut w, Some(&sa), 0)?;
+            let (r, w) = (OwnedHandle::from_raw_handle(r.0), OwnedHandle::from_raw_handle(w.0));
+            SetHandleInformation(HANDLE(r.as_raw_handle()), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))?;
+            Ok((r, w))
+        };
+        let (out_r, out_w) = pipe().context("cannot read from the sandbox")?;
+        let (err_r, err_w) = pipe().context("cannot read from the sandbox")?;
+
+        // Job first: memory cap, a single process, ended when the handle closes.
+        let job = OwnedHandle::from_raw_handle(CreateJobObjectW(None, PCWSTR::null())?.0);
+        let job_h = HANDLE(job.as_raw_handle());
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        info.BasicLimitInformation.ActiveProcessLimit = 1;
+        info.ProcessMemoryLimit = memory;
+        SetInformationJobObject(
+            job_h,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )?;
+
+        // The AppContainer with no capabilities (so no network), and exactly these two handles.
+        let caps = SECURITY_CAPABILITIES { AppContainerSid: container.sid, ..Default::default() };
+        let handles = [HANDLE(out_w.as_raw_handle()), HANDLE(err_w.as_raw_handle())];
+        let mut size = 0usize;
+        let _ = InitializeProcThreadAttributeList(None, 2, None, &mut size);
+        let mut attr_buf = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+        let attrs = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr().cast());
+        InitializeProcThreadAttributeList(Some(attrs), 2, None, &mut size)?;
+        let updated = UpdateProcThreadAttribute(
+            attrs,
+            0,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+            Some(&caps as *const _ as *const std::ffi::c_void),
+            std::mem::size_of::<SECURITY_CAPABILITIES>(),
+            None,
+            None,
+        )
+        .and_then(|_| {
+            UpdateProcThreadAttribute(
+                attrs,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                Some(handles.as_ptr() as *const std::ffi::c_void),
+                std::mem::size_of_val(&handles),
+                None,
+                None,
+            )
+        });
+        if let Err(e) = updated {
+            DeleteProcThreadAttributeList(attrs);
+            return Err(e.into());
+        }
+
+        let mut si = STARTUPINFOEXW::default();
+        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdOutput = handles[0];
+        si.StartupInfo.hStdError = handles[1];
+        si.lpAttributeList = attrs;
+        let mut pi = PROCESS_INFORMATION::default();
+        let created = CreateProcessW(
+            PCWSTR(app.as_ptr()),
+            Some(PWSTR(cmdline.as_mut_ptr())),
+            None,
+            None,
+            true, // only the two handles in the list above
+            CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            Some(env.as_ptr() as *const std::ffi::c_void),
+            PCWSTR(cwd.as_ptr()),
+            &si.StartupInfo,
+            &mut pi,
+        );
+        DeleteProcThreadAttributeList(attrs);
+        created.context("cannot start the program in the sandbox")?;
+        let process = OwnedHandle::from_raw_handle(pi.hProcess.0);
+        let thread = Owned(pi.hThread);
+        // Our copies of the writing ends are closed, so reading ends when the program does.
+        drop((out_w, err_w));
+
+        // Into the job before it runs a single instruction; if that fails, it never runs.
+        if let Err(e) = AssignProcessToJobObject(job_h, HANDLE(process.as_raw_handle())) {
+            let _ = TerminateJobObject(job_h, 1);
+            let _ = windows::Win32::System::Threading::TerminateProcess(HANDLE(process.as_raw_handle()), 1);
+            return Err(anyhow!(e).context("cannot limit the sandboxed program"));
+        }
+        if ResumeThread(thread.0) == u32::MAX {
+            let _ = TerminateJobObject(job_h, 1);
+            bail!("cannot start the sandboxed program");
+        }
+        Ok(Running { process, job, _container: container, stdout: Some(std::fs::File::from(out_r)), stderr: Some(std::fs::File::from(err_r)) })
+    }
 }
 
 /// Runs `exe args…` in the sandbox and waits for it (blocking). `work_dir` is the only folder it can use.
@@ -314,6 +540,32 @@ pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout:
 
 #[cfg(test)]
 mod tests {
+    /// A program started in the sandbox can be read while it runs, gets only the environment it is
+    /// allowed, and reports how it ended. (Nothing here uses the network.)
+    #[test]
+    fn started_program_is_read_and_limited() {
+        let work = std::env::temp_dir().join(format!("lychnos-start-test-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
+        std::env::set_var("LYCHNOS_TEST_HIDDEN", "secret");
+        let cmd = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32").join("cmd.exe");
+        let args: Vec<std::ffi::OsString> = vec!["/c".into(), "echo shown-%LYCHNOS_TEST_HIDDEN%& exit 7".into()];
+        let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
+        let mut r = super::start(&cmd, &refs, &work, &[], &work, 256 << 20, |name| name != "LYCHNOS_TEST_HIDDEN").unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut r.stdout.take().unwrap(), &mut text).unwrap();
+        let code = loop {
+            if let Some(code) = r.try_wait() {
+                break code;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        drop(r);
+        let _ = std::fs::remove_dir_all(&work);
+        assert_eq!(code, 7);
+        assert!(text.contains("shown-"), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+    }
+
     use super::quote;
     use std::ffi::OsStr;
 

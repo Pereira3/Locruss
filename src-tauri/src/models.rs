@@ -1,6 +1,6 @@
 //! The model catalog: what can be downloaded, what fits this PC, and downloading.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -60,6 +60,19 @@ pub struct CatalogModel {
     /// repository and version, pinned by SHA-256 like the model itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<Projector>,
+    /// A very large model published as several files (`…-00001-of-00003.gguf`): its parts in order,
+    /// each pinned by SHA-256. They are downloaded, checked and joined into the one file Lychnos
+    /// uses; `sha256` is then the joined file's own fingerprint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Part {
+    pub file: String,
+    pub sha256: String,
+    pub bytes: u64,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -352,9 +365,17 @@ pub fn pinned_files(paths: &Paths, m: &CatalogModel) -> Vec<(PathBuf, Option<Str
 
 /// Bytes already downloaded of an unfinished download (it resumes from there).
 pub fn partial_bytes(paths: &Paths, id: &str) -> u64 {
-    std::fs::metadata(paths.models().join(format!("{id}.gguf.part")))
-        .map(|m| m.len())
-        .unwrap_or(0)
+    let one = std::fs::metadata(paths.models().join(format!("{id}.gguf.part"))).map(|m| m.len()).unwrap_or(0);
+    // A model that comes in parts: what is already in its parts folder.
+    let parts: u64 = std::fs::read_dir(parts_dir(paths, id))
+        .map(|d| d.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
+        .unwrap_or(0);
+    one.max(parts)
+}
+
+/// Where the parts of a split model are kept while it is downloaded (removed once joined).
+fn parts_dir(paths: &Paths, id: &str) -> PathBuf {
+    paths.models().join(format!("{id}.parts"))
 }
 
 /// Deletes the model's file (and, for a model the user added, its description, so it leaves the list).
@@ -364,6 +385,11 @@ pub fn delete(paths: &Paths, id: &str) -> Result<()> {
         if p.exists() {
             std::fs::remove_file(&p).with_context(|| format!("cannot delete {}", p.display()))?;
         }
+    }
+    let parts = parts_dir(paths, id);
+    // A real folder only (never following a link).
+    if std::fs::symlink_metadata(&parts).is_ok_and(|m| m.is_dir()) {
+        std::fs::remove_dir_all(&parts).with_context(|| format!("cannot delete {}", parts.display()))?;
     }
     Ok(())
 }
@@ -436,6 +462,7 @@ pub async fn download(
     http: &reqwest::Client,
     paths: &Paths,
     id: &str,
+    join_tool: Option<&Path>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
     let m = find(paths, id).ok_or_else(|| anyhow!("unknown model '{id}'"))?;
@@ -446,7 +473,12 @@ pub async fn download(
     let task = format!("model:{id}");
     // Already downloaded (e.g. only the vision add-on is missing): keep it.
     if !is_installed(paths, id) {
-        download_model_file(app, http, paths, &m, &task, cancel.clone()).await?;
+        if m.parts.is_empty() {
+            download_model_file(app, http, paths, &m, &task, cancel.clone()).await?;
+        } else {
+            let tool = join_tool.ok_or_else(|| anyhow!("this model comes in several files and the tool that joins them is missing"))?;
+            download_parts(app, http, paths, &m, tool, &task, cancel.clone()).await?;
+        }
     }
     if let Some(p) = &m.mmproj {
         let dest = mmproj_path(paths, id);
@@ -502,6 +534,78 @@ async fn download_model_file(
         let _ = std::fs::remove_file(&dest);
         return Err(anyhow!("the downloaded file is not a usable model ({e:#}); it was deleted"));
     }
+    Ok(())
+}
+
+/// A model published in several files: each part is downloaded from the pinned version and checked
+/// against its fingerprint, then the parts are joined into the one file Lychnos uses. The parts are
+/// kept under names Lychnos chooses (not the repository's), in the model's own parts folder, and
+/// removed once joined; an interrupted download resumes part by part.
+async fn download_parts(
+    app: &AppHandle,
+    http: &reqwest::Client,
+    paths: &Paths,
+    m: &CatalogModel,
+    tool: &Path,
+    task: &str,
+    cancel: Arc<AtomicBool>,
+) -> Result<()> {
+    let id = m.id.as_str();
+    let rev = pinned_revision(m).ok_or_else(|| anyhow!("this model is not pinned to a version, so its parts can't be verified"))?;
+    let n = m.parts.len();
+    if !(2..=200).contains(&n) || m.parts.iter().any(|p| p.sha256.len() != 64) {
+        bail!("this model's list of parts is not usable; remove it and add it again from its link");
+    }
+    let dir = parts_dir(paths, id);
+    if crate::paths::is_link(&dir) {
+        bail!("the parts folder is a link");
+    }
+    std::fs::create_dir_all(&dir)?;
+    let name = |i: usize| dir.join(format!("part-{:05}-of-{n:05}.gguf", i + 1));
+    for (i, p) in m.parts.iter().enumerate() {
+        let dest = name(i);
+        if dest.exists() {
+            continue; // downloaded and verified earlier
+        }
+        let url = format!("https://huggingface.co/{}/resolve/{rev}/{}", m.repo, p.file);
+        download::download(app, http, &url, &dest, task, &format!("Downloading part {} of {n}", i + 1), Some(&p.sha256), cancel.clone()).await?;
+    }
+    let total = m.parts.iter().fold(0u64, |a, p| a.saturating_add(p.bytes));
+    let joined = paths.models().join(format!("{id}.gguf.part"));
+    let _ = std::fs::remove_file(&joined);
+    // Joining writes the whole model once more beside its parts.
+    if let Some(free) = download::free_space(&paths.models()) {
+        if free < total.saturating_add(1 << 30) {
+            bail!(
+                "Not enough free disk space to join the parts: about {:.1} GB is needed and {:.1} GB is free. \
+                 The downloaded parts are kept: free some space and press Download again.",
+                total.saturating_add(1 << 30) as f64 / (1u64 << 30) as f64,
+                free as f64 / (1u64 << 30) as f64
+            );
+        }
+    }
+    let result: Result<String> = async {
+        crate::import::join(app, tool, &name(0), &joined, total, task, cancel.clone()).await?;
+        let check = joined.clone();
+        tokio::task::spawn_blocking(move || crate::gguf::read(&check))
+            .await?
+            .map_err(|e| anyhow!("the joined file is not a usable model ({e:#})"))?;
+        // The joined file's own fingerprint, so "Verify" works on it later.
+        download::hash_file(app, &joined, task, "Verifying", cancel.clone()).await
+    }
+    .await;
+    let sha = match result {
+        Ok(sha) => sha,
+        Err(e) => {
+            let _ = std::fs::remove_file(&joined);
+            return Err(e);
+        }
+    };
+    let mut done = m.clone();
+    done.sha256 = Some(sha);
+    save_custom(paths, &done)?;
+    std::fs::rename(&joined, file_path(paths, id))?;
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

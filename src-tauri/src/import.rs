@@ -146,6 +146,34 @@ pub fn copy(app: &AppHandle, src: &Path, dest: &Path, task: &str, cancel: &Atomi
 /// Joins the parts of a split model into `dest` with the chat engine's `llama-gguf-split`.
 /// The tool is a local program: it is given two paths, no network settings, and is stopped if the
 /// user cancels.
+/// The last `max` bytes of a file, as text.
+fn log_tail(path: &Path, max: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(max))).ok()?;
+    let mut b = Vec::new();
+    f.take(max).read_to_end(&mut b).ok()?;
+    Some(String::from_utf8_lossy(&b).to_string())
+}
+
+const JOIN_FAILED: &str = "The parts could not be joined into one model file (they may be incomplete or from different models).";
+
+/// Why joining failed, from the last things the tool said. Only fixed sentences are shown, never the
+/// tool's own text.
+fn join_failure(said: &str) -> &'static str {
+    let said = said.to_lowercase();
+    if said.contains("no space") || said.contains("not enough space") || said.contains("disk full") {
+        "The parts could not be joined: the disk is full. Free some space and try again."
+    } else if said.contains("no such file") || said.contains("failed to open") || said.contains("cannot open") || said.contains("failed to load") {
+        "The parts could not be joined: one of the parts is missing or can't be read. All parts must be complete and in the same folder."
+    } else if said.contains("failed to write") || said.contains("write error") || said.contains("access is denied") || said.contains("permission denied") {
+        "The parts could not be joined: the joined file could not be written (the disk may be full or the folder protected)."
+    } else {
+        JOIN_FAILED
+    }
+}
+
 pub async fn join(app: &AppHandle, tool: &Path, first: &Path, dest: &Path, total: u64, task: &str, cancel: Arc<AtomicBool>) -> Result<()> {
     use std::process::Stdio;
     let mut cmd = tokio::process::Command::new(tool);
@@ -154,10 +182,24 @@ pub async fn join(app: &AppHandle, tool: &Path, first: &Path, dest: &Path, total
     if let Some(dir) = tool.parent() {
         cmd.current_dir(dir);
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    // What the tool says goes to a file beside the result (not a pipe, which would stall the tool once
+    // full); it is only read to explain a failure, and removed either way.
+    let log = dest.with_extension("joinlog");
+    let said = std::fs::File::create(&log).ok();
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
+    match said {
+        Some(f) => cmd.stderr(f),
+        None => cmd.stderr(Stdio::null()),
+    };
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // no console window
-    let mut child = cmd.spawn().context("cannot start the tool that joins the model's parts")?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_file(&log);
+            return Err(anyhow::anyhow!(e).context("cannot start the tool that joins the model's parts"));
+        }
+    };
     // Windows ends the tool when Lychnos ends, however it ends, so it is never left writing in the
     // background.
     #[cfg(windows)]
@@ -166,17 +208,33 @@ pub async fn join(app: &AppHandle, tool: &Path, first: &Path, dest: &Path, total
     }
     loop {
         if let Some(status) = child.try_wait()? {
+            let why = log_tail(&log, 4000).map(|t| join_failure(&t)).unwrap_or(JOIN_FAILED);
+            let _ = std::fs::remove_file(&log);
             if !status.success() {
-                bail!("The parts could not be joined into one model file (they may be incomplete or from different models).");
+                bail!("{why}");
             }
             return Ok(());
         }
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill().await;
+            let _ = std::fs::remove_file(&log);
             return Err(Cancelled.into());
         }
         emit(app, task, "Joining the parts", std::fs::metadata(dest).map_or(0, |m| m.len()).min(total), total);
         tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+#[cfg(test)]
+mod join_tests {
+    #[test]
+    fn join_failures_are_explained() {
+        use super::{join_failure, JOIN_FAILED};
+        assert!(join_failure("gguf_merge: write: No space left on device").contains("disk is full"));
+        assert!(join_failure("gguf_merge:  failed to load input GGUF from x-00002-of-00003.gguf").contains("missing"));
+        assert!(join_failure("error: Access is denied.").contains("could not be written"));
+        assert_eq!(join_failure("something else <script>"), JOIN_FAILED);
+        assert_eq!(join_failure(""), JOIN_FAILED);
     }
 }
 

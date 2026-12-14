@@ -57,7 +57,20 @@ pub struct Attachment {
     /// Documents: length of the extracted text.
     #[serde(default)]
     pub chars: usize,
+    /// A PDF with several pages of text: how many pages it has (0 otherwise).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pages: usize,
+    /// The pages the user chose to send, such as "1-3, 7" (empty = all of them).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selected: String,
 }
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Between the pages of a PDF's text, as the helper writes it (a form feed).
+const PAGE_BREAK: char = '\x0c';
 
 /// What the chat window gets for a newly added attachment.
 #[derive(Serialize, Clone, Debug)]
@@ -67,6 +80,9 @@ pub struct Added {
     pub attachment: Attachment,
     /// Small preview for images (data: URL).
     pub thumb: Option<String>,
+    /// Something the user should be told about this file (shown with the errors).
+    #[serde(skip)]
+    pub note: Option<String>,
 }
 
 fn pending_root(paths: &Paths) -> PathBuf {
@@ -130,6 +146,12 @@ enum Source {
 
 /// Adds a file from this PC (picked in the file dialog or dropped on the window).
 pub async fn add_file(paths: &Paths, path: &Path) -> Result<Added> {
+    add_file_pages(paths, path).await?.into_iter().next().context("nothing could be read from the file")
+}
+
+/// Like `add_file`, for files the user attaches: a scanned PDF (pictures of pages, no text) gives
+/// one image per page, so a model that can see images can read it.
+pub async fn add_file_pages(paths: &Paths, path: &Path) -> Result<Vec<Added>> {
     let name = display_name(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
     let meta = fs::metadata(path).with_context(|| format!("cannot read {name}"))?;
     if !meta.is_file() {
@@ -163,7 +185,7 @@ pub async fn add_pasted(paths: &Paths, name: &str, base64_data: &str) -> Result<
         bail!("only images can be pasted; attach other files with the 📎 Attach button");
     }
     let (head, len) = (bytes[..bytes.len().min(64)].to_vec(), bytes.len() as u64);
-    add_from(paths, &name, Source::Bytes(bytes), &head, len).await
+    add_from(paths, &name, Source::Bytes(bytes), &head, len).await?.into_iter().next().context("the pasted image could not be read")
 }
 
 /// What a file really is, from its first bytes (the name's extension can lie).
@@ -188,7 +210,7 @@ fn sniff(b: &[u8]) -> Option<&'static str> {
     None
 }
 
-async fn add_from(paths: &Paths, name: &str, src: Source, head: &[u8], len: u64) -> Result<Added> {
+async fn add_from(paths: &Paths, name: &str, src: Source, head: &[u8], len: u64) -> Result<Vec<Added>> {
     clean_pending(paths);
     let ext = ext_of(name);
     let kind = sniff(head);
@@ -200,16 +222,75 @@ async fn add_from(paths: &Paths, name: &str, src: Source, head: &[u8], len: u64)
         let _ = fs::remove_dir_all(&dir);
     }
     let (kind, chars) = result?;
-    let attachment = Attachment { id, name: name.to_string(), kind: kind.into(), chars };
+    if kind == "pages" {
+        // A scanned PDF: each page picture becomes an image attachment of its own.
+        let pages = split_pages(paths, name, &dir);
+        let _ = fs::remove_dir_all(&dir);
+        return pages;
+    }
+    // The text of a PDF with several pages is also kept page by page, so the user can choose pages.
+    let pages = fs::read_to_string(dir.join("pages.txt")).map(|t| t.split(PAGE_BREAK).count()).unwrap_or(0);
+    let attachment = Attachment { id, name: name.to_string(), kind: kind.into(), chars, pages, selected: String::new() };
     write_atomic(&dir.join("meta.json"), serde_json::to_string(&attachment)?.as_bytes())?;
     let thumb = (kind == "image").then(|| data_url(&dir.join("thumb.png"))).transpose()?;
-    Ok(Added { attachment, thumb })
+    Ok(vec![Added { attachment, thumb, note: None }])
+}
+
+/// The page pictures the helper made from a scanned PDF (`page-01.png`, `page-01-thumb.png`, … and
+/// `pages.txt` = "pictures made, pages in the PDF"), each stored as an image attachment.
+fn split_pages(paths: &Paths, name: &str, dir: &Path) -> Result<Vec<Added>> {
+    let mut made: Vec<PathBuf> = Vec::new();
+    let pages = split_pages_into(paths, name, dir, &mut made);
+    if pages.is_err() {
+        // Nothing half-added stays behind.
+        for d in made {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    pages
+}
+
+fn split_pages_into(paths: &Paths, name: &str, dir: &Path, folders: &mut Vec<PathBuf>) -> Result<Vec<Added>> {
+    let counts = fs::read_to_string(dir.join("pages.txt")).unwrap_or_default();
+    let mut numbers = counts.split_whitespace().filter_map(|n| n.parse::<usize>().ok());
+    let (made, total) = (numbers.next().unwrap_or(0).min(MAX_SCAN_PAGES), numbers.next().unwrap_or(0));
+    let mut out = Vec::new();
+    for k in 1..=made {
+        let id = new_id()?;
+        let page_dir = pending_root(paths).join(&id);
+        fs::create_dir_all(&page_dir)?;
+        folders.push(page_dir.clone());
+        let stored = fs::copy(dir.join(format!("page-{k:02}.png")), page_dir.join("image.png"))
+            .and_then(|_| fs::copy(dir.join(format!("page-{k:02}-thumb.png")), page_dir.join("thumb.png")));
+        if stored.is_err() {
+            let _ = fs::remove_dir_all(&page_dir);
+            break;
+        }
+        let attachment = Attachment { id, name: format!("{name} · page {k} of {}", total.max(made)), kind: "image".into(), chars: 0, pages: 0, selected: String::new() };
+        write_atomic(&page_dir.join("meta.json"), serde_json::to_string(&attachment)?.as_bytes())?;
+        let thumb = Some(data_url(&page_dir.join("thumb.png"))?);
+        out.push(Added { attachment, thumb, note: None });
+    }
+    if out.is_empty() {
+        bail!("{name} contains no text Lychnos can read");
+    }
+    out[0].note = Some(if out.len() < total {
+        format!("{name} is a scan (pictures of pages, no text): its first {} of {total} pages were added as images. A model that can see images is needed to read them.", out.len())
+    } else {
+        format!("{name} is a scan (pictures of pages, no text): its pages were added as images. A model that can see images is needed to read them.")
+    });
+    Ok(out)
 }
 
 /// Runs the helper on the content in a temporary `work` folder (the only folder the sandbox may use),
 /// then keeps fresh copies of its `results` in `dir` and deletes the work folder, so nothing kept
 /// stays reachable by the sandbox.
 async fn run_sandboxed(op: &str, src: Source, dir: &Path, results: &[&str]) -> Result<()> {
+    run_sandboxed_with(op, src, dir, results, &[]).await
+}
+
+/// `optional`: results that are kept when the helper made them (and simply absent otherwise).
+async fn run_sandboxed_with(op: &str, src: Source, dir: &Path, results: &[&str], optional: &[String]) -> Result<()> {
     let work = dir.join("work");
     fs::create_dir_all(&work)?;
     let r = async {
@@ -221,6 +302,12 @@ async fn run_sandboxed(op: &str, src: Source, dir: &Path, results: &[&str]) -> R
             let bytes = read_result(&work.join(f), if f.ends_with(".txt") { MAX_CHARS as u64 * 4 } else { 64 << 20 })
                 .with_context(|| format!("the file reader produced no usable {f}"))?;
             fs::write(dir.join(f), bytes)?;
+        }
+        for f in optional {
+            let max = if f.contains("thumb") { 2 << 20 } else if f.ends_with(".txt") { 64 } else { 64 << 20 };
+            if let Ok(bytes) = read_result(&work.join(f), max) {
+                fs::write(dir.join(f), bytes)?;
+            }
         }
         anyhow::Ok(())
     }
@@ -298,15 +385,44 @@ async fn process(name: &str, ext: &str, kind: Option<&str>, src: Source, len: u6
             run_sandboxed("image", src, dir, &["image.png", "thumb.png"]).await.with_context(|| format!("{name} could not be read as an image"))?;
             Ok(("image", 0))
         }
-        (Some("pdf"), _) | (Some("zip"), "docx" | "xlsx" | "pptx") => {
+        (Some("pdf"), _) | (Some("zip"), "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp") => {
             if len > MAX_DOC_BYTES {
                 return Err(too_big(MAX_DOC_BYTES));
             }
-            let op = if kind == Some("pdf") { "pdf" } else if ext == "xlsx" { "xlsx" } else if ext == "pptx" { "pptx" } else { "docx" };
-            run_sandboxed(op, src, dir, &["text.txt"]).await.with_context(|| format!("the text of {name} could not be read"))?;
+            let op = match ext {
+                _ if kind == Some("pdf") => "pdf",
+                "xlsx" => "xlsx",
+                "pptx" => "pptx",
+                "odt" | "ods" | "odp" => "odf",
+                _ => "docx",
+            };
+            // A PDF with no text may be a scan: the helper then also saves pictures of its first pages.
+            let mut pages: Vec<String> = vec!["pages.txt".into()];
+            pages.extend((1..=MAX_SCAN_PAGES).flat_map(|k| [format!("page-{k:02}.png"), format!("page-{k:02}-thumb.png")]));
+            let optional = if op == "pdf" { pages.as_slice() } else { &[] };
+            run_sandboxed_with(op, src, dir, &["text.txt"], optional).await.with_context(|| format!("the text of {name} could not be read"))?;
+            if op == "pdf" {
+                // A PDF with text: the page pictures and counts of a scan are not used, so they are not
+                // kept either (a helper taken over by the file could have left them). `pages.txt` is
+                // then only ever the copy `keep_pdf_pages` writes.
+                if fs::read_to_string(dir.join("text.txt"))?.trim().is_empty() {
+                    fs::write(dir.join("text.txt"), "")?; // "no text" is always exactly empty
+                } else {
+                    for f in optional {
+                        let _ = fs::remove_file(dir.join(f));
+                    }
+                }
+                keep_pdf_pages(dir)?;
+            }
             let chars = fs::read_to_string(dir.join("text.txt"))?.chars().count();
+            if chars == 0 && dir.join("page-01.png").exists() {
+                return Ok(("pages", 0));
+            }
             if chars == 0 {
-                bail!("{name} contains no text Lychnos can read (a scanned PDF is only pictures of pages: attach the pages as images instead)");
+                bail!(
+                    "{name} contains no text Lychnos can read. If it is a scan, its pages are stored in a way Lychnos can't turn \
+                     into pictures: attach photos or screenshots of the pages instead"
+                );
             }
             Ok(("document", chars))
         }
@@ -336,7 +452,7 @@ async fn process(name: &str, ext: &str, kind: Option<&str>, src: Source, len: u6
         }
         _ if IMAGE_EXT.contains(&ext) => bail!("{name} is not a valid image"),
         _ => bail!(
-            "{name}: this kind of file isn't supported. Lychnos reads text and code files, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and images \
+            "{name}: this kind of file isn't supported. Lychnos reads text and code files, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument (.odt, .ods, .odp) and images \
              (PNG, JPEG, GIF, WebP, BMP)"
         ),
     }
@@ -396,6 +512,82 @@ pub fn uncommit(paths: &Paths, chat_id: &str, id: &str) -> Result<()> {
 }
 
 /// Removes an attachment that was added but not sent.
+/// The helper separates the pages of a PDF's text: that copy is kept as `pages.txt`, and `text.txt`
+/// (what is sent) becomes all the pages, one after the other.
+fn keep_pdf_pages(dir: &Path) -> Result<()> {
+    let text = fs::read_to_string(dir.join("text.txt"))?;
+    if !text.contains(PAGE_BREAK) {
+        return Ok(());
+    }
+    if text.trim().is_empty() {
+        // No text on any page (a scan whose pages could not be turned into pictures).
+        return Ok(fs::write(dir.join("text.txt"), "")?);
+    }
+    fs::write(dir.join("pages.txt"), &text)?;
+    Ok(fs::write(dir.join("text.txt"), text.split(PAGE_BREAK).map(str::trim_end).collect::<Vec<_>>().join("\n\n"))?)
+}
+
+/// "2, 5-7" → [2, 5, 6, 7], for a document of `total` pages. Empty means all pages.
+fn parse_pages(selection: &str, total: usize) -> Result<Vec<usize>> {
+    let mut out = std::collections::BTreeSet::new();
+    for part in selection.split([',', ';', ' ']).map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = part.split_once(['-', '–']).unwrap_or((part, part));
+        let (Ok(a), Ok(b)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>()) else {
+            bail!("\"{part}\" is not a page or a range of pages. Write for example: 1-5, 8");
+        };
+        if a == 0 || b < a || b > total {
+            bail!("\"{part}\" is outside this document, which has pages 1 to {total}");
+        }
+        out.extend(a..=b);
+    }
+    Ok(if out.is_empty() { (1..=total).collect() } else { out.into_iter().collect() })
+}
+
+/// [2, 5, 6, 7] → "2, 5-7".
+fn pages_label(pages: &[usize]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < pages.len() {
+        let mut j = i;
+        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 {
+            j += 1;
+        }
+        parts.push(if j > i { format!("{}-{}", pages[i], pages[j]) } else { pages[i].to_string() });
+        i = j + 1;
+    }
+    parts.join(", ")
+}
+
+/// Chooses which pages of an attached PDF (not sent yet) go to the model. `selection` is what the
+/// user typed, such as "1-5, 8"; empty means all pages again.
+pub fn set_pages(paths: &Paths, id: &str, selection: &str) -> Result<Attachment> {
+    if !valid_id(id) {
+        bail!("unknown attachment");
+    }
+    let dir = pending_root(paths).join(id);
+    if !dir.is_dir() || crate::paths::is_link(&dir) {
+        bail!("unknown attachment");
+    }
+    let mut a: Attachment = serde_json::from_str(&fs::read_to_string(dir.join("meta.json"))?)?;
+    let text = fs::read_to_string(dir.join("pages.txt")).ok().filter(|_| a.pages > 1).context("pages can only be chosen for a PDF with several pages of text")?;
+    let all: Vec<&str> = text.split(PAGE_BREAK).map(str::trim_end).collect();
+    if selection.chars().count() > 200 {
+        bail!("that list of pages is too long");
+    }
+    let chosen = parse_pages(selection, all.len())?;
+    let (sent, label) = if chosen.len() == all.len() {
+        (all.join("\n\n"), String::new())
+    } else {
+        // With only some pages, each one is marked so the model knows which page it is reading.
+        (chosen.iter().map(|&p| format!("--- Page {p} ---\n{}", all[p - 1])).collect::<Vec<_>>().join("\n\n"), pages_label(&chosen))
+    };
+    a.chars = sent.chars().count();
+    a.selected = label;
+    write_atomic(&dir.join("text.txt"), sent.as_bytes())?;
+    write_atomic(&dir.join("meta.json"), serde_json::to_string(&a)?.as_bytes())?;
+    Ok(a)
+}
+
 pub fn discard(paths: &Paths, id: &str) -> Result<()> {
     if !valid_id(id) {
         bail!("unknown attachment");
@@ -486,7 +678,8 @@ pub fn model_content(paths: &Paths, chat_id: &str, text: &str, list: &[Attachmen
         } else {
             let content = fs::read_to_string(dir.join("text.txt")).unwrap_or_default();
             body.push_str("\n\n");
-            body.push_str(&crate::untrusted::fence("file content", &format!("the attached file \"{}\"", a.name), &content));
+            let which = if a.selected.is_empty() { String::new() } else { format!(" (only pages {} of its {})", a.selected, a.pages) };
+            body.push_str(&crate::untrusted::fence("file content", &format!("the attached file \"{}\"{which}", a.name), &content));
         }
     }
     if images.is_empty() {
@@ -567,12 +760,29 @@ pub fn worker_main(args: &[String]) -> i32 {
         match op.as_str() {
             "image" => worker_image(input, out),
             "pdf" => {
-                let text = pdf_extract::extract_text(input).map_err(|e| anyhow!("{e}"))?;
-                write_text(out, &text)
+                // A scan may have no text layer at all, or fail text extraction: then its pages are tried.
+                // Page by page when that works (so pages can be chosen), as one text otherwise.
+                // (Only when every page could be read: it stops quietly at a page it can't read.)
+                let count = pdf_extract::Document::load(input).map(|d| d.get_pages().len()).unwrap_or(0);
+                let by_page = pdf_extract::extract_text_by_pages(input).ok().filter(|p| !p.is_empty() && p.len() == count);
+                let text = match by_page {
+                    Some(pages) if pages.len() > 1 && pages.iter().any(|t| !tidy_text(t).is_empty()) => return write_pages(out, &pages),
+                    // One page, or no text on any page: the same text, without reading the PDF again.
+                    Some(pages) => Ok(pages.concat()),
+                    None => pdf_extract::extract_text(input).map_err(|e| anyhow!("{e}")),
+                };
+                // Only `write_pages` may put a page break in the text.
+                let text = text.map(|t| t.replace(PAGE_BREAK, " "));
+                let empty = text.as_ref().map_or(true, |t| t.trim().is_empty());
+                if empty && pdf_page_images(input, out).unwrap_or(0) > 0 {
+                    return write_text(out, "");
+                }
+                write_text(out, &text?)
             }
             "docx" => write_text(out, &docx_text(input)?),
             "xlsx" => write_text(out, &xlsx_text(input)?),
             "pptx" => write_text(out, &pptx_text(input)?),
+            "odf" => write_text(out, &odf_text(input)?),
             // Test builds only: tries what the sandbox must prevent, and writes down what happened.
             #[cfg(debug_assertions)]
             "probe" => {
@@ -634,6 +844,26 @@ pub fn worker_main(args: &[String]) -> i32 {
 }
 
 fn write_text(out: &Path, text: &str) -> Result<()> {
+    fs::write(out.join("text.txt"), tidy_text(text))?;
+    Ok(())
+}
+
+/// The text of a PDF with several pages: each page tidied, with a page break between them.
+fn write_pages(out: &Path, pages: &[String]) -> Result<()> {
+    let mut left = MAX_CHARS;
+    let tidy: Vec<String> = pages
+        .iter()
+        .map(|p| {
+            let page: String = tidy_text(&p.replace(PAGE_BREAK, " ")).chars().take(left).collect();
+            left -= page.chars().count();
+            page
+        })
+        .collect();
+    fs::write(out.join("text.txt"), tidy.join(&PAGE_BREAK.to_string()))?;
+    Ok(())
+}
+
+fn tidy_text(text: &str) -> String {
     let text: String = text.chars().filter(|&c| c != '\0').take(MAX_CHARS).collect();
     // Tidy the many blank lines PDF extraction tends to leave.
     let mut tidy = String::with_capacity(text.len());
@@ -646,8 +876,7 @@ fn write_text(out: &Path, text: &str) -> Result<()> {
             tidy.push('\n');
         }
     }
-    fs::write(out.join("text.txt"), tidy.trim())?;
-    Ok(())
+    tidy.trim().to_string()
 }
 
 fn worker_image(input: &Path, out: &Path) -> Result<()> {
@@ -672,6 +901,154 @@ fn worker_image(input: &Path, out: &Path) -> Result<()> {
     save_png(&big, &out.join("image.png"))?;
     save_png(&fit(big, THUMB_MAX_SIDE), &out.join("thumb.png"))?;
     Ok(())
+}
+
+/// How many pages of a scanned PDF are turned into pictures (also the most attachments in a message).
+const MAX_SCAN_PAGES: usize = MAX_PER_MESSAGE;
+
+/// For a scanned PDF: saves the picture of each of the first pages (`page-01.png` and its thumbnail,
+/// …) and `pages.txt` ("pictures made, pages in the PDF"). Returns how many were made. A page's
+/// picture is the largest image placed on it; it stops at the first page it can't turn into one, so
+/// the pictures are always pages 1 to N. Scans stored as JPEG or as plain 8-bit pixels are
+/// understood, and the common black-and-white fax encoding (CCITT); JBIG2 and JPEG 2000 are not.
+fn pdf_page_images(input: &Path, out: &Path) -> Result<usize> {
+    let doc = pdf_extract::Document::load(input).map_err(|e| anyhow!("{e}"))?;
+    let pages = doc.get_pages();
+    let mut made = 0;
+    for page in pages.values().take(MAX_SCAN_PAGES) {
+        let Ok(images) = doc.get_page_images(*page) else { break };
+        let Some(picture) = images.iter().max_by_key(|i| i.width.max(0).saturating_mul(i.height.max(0))) else { break };
+        let Some(img) = pdf_image(&doc, picture) else { break };
+        let fit = |img: image::DynamicImage, max: u32| {
+            if img.width().max(img.height()) > max { img.resize(max, max, image::imageops::FilterType::Triangle) } else { img }
+        };
+        // Shown the way the PDF says the page is turned (scanners often store pages sideways).
+        let big = match (fit(img, IMAGE_MAX_SIDE), pdf_page_rotation(&doc, *page)) {
+            (i, 90) => i.rotate90(),
+            (i, 180) => i.rotate180(),
+            (i, 270) => i.rotate270(),
+            (i, _) => i,
+        };
+        save_png(&big, &out.join(format!("page-{:02}.png", made + 1)))?;
+        save_png(&fit(big, THUMB_MAX_SIDE), &out.join(format!("page-{:02}-thumb.png", made + 1)))?;
+        made += 1;
+    }
+    fs::write(out.join("pages.txt"), format!("{made} {}", pages.len()))?;
+    Ok(made)
+}
+
+/// How far a page is turned for display, clockwise: 0, 90, 180 or 270. The value may be set on the
+/// page or on the groups of pages above it.
+fn pdf_page_rotation(doc: &pdf_extract::Document, page: pdf_extract::ObjectId) -> i64 {
+    let mut id = page;
+    for _ in 0..32 {
+        let Ok(dict) = doc.get_dictionary(id) else { break };
+        // A whole number, sometimes written as 90.0 or kept in an object of its own.
+        let turn = dict.get(b"Rotate").ok().and_then(|r| match r.as_reference() {
+            Ok(to) => doc.get_object(to).ok(),
+            Err(_) => Some(r),
+        });
+        if let Some(turn) = turn.and_then(|r| r.as_i64().ok().or_else(|| r.as_float().ok().map(|f| f.round() as i64))) {
+            return turn.rem_euclid(360);
+        }
+        match dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok()) {
+            Some(parent) => id = parent,
+            None => break,
+        }
+    }
+    0
+}
+
+/// One image of a PDF as pixels, when it is stored in a way Lychnos understands.
+fn pdf_image(doc: &pdf_extract::Document, picture: &pdf_extract::xobject::PdfImage) -> Option<image::DynamicImage> {
+    let (w, h) = (u32::try_from(picture.width).ok()?, u32::try_from(picture.height).ok()?);
+    if w == 0 || h == 0 || w > 20_000 || h > 20_000 {
+        return None;
+    }
+    let filters: Vec<&str> = picture.filters.iter().flatten().map(String::as_str).collect();
+    match filters.as_slice() {
+        // A JPEG, as most scanners and phone apps store pages.
+        ["DCTDecode"] => {
+            let mut reader = image::ImageReader::with_format(std::io::Cursor::new(picture.content), image::ImageFormat::Jpeg);
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(20_000);
+            limits.max_image_height = Some(20_000);
+            limits.max_alloc = Some(1024 << 20);
+            reader.limits(limits);
+            reader.decode().ok()
+        }
+        // Plain pixels, compressed or not: 8 bits per colour, grey or RGB.
+        [] | ["FlateDecode"] if picture.bits_per_component == Some(8) => {
+            let stream = doc.get_object(picture.id).ok()?.as_stream().ok()?;
+            let data = if filters.is_empty() { stream.content.clone() } else { stream.decompressed_content().ok()? };
+            let pixels = w as usize * h as usize;
+            match picture.color_space.as_deref() {
+                Some("DeviceRGB") if data.len() >= pixels * 3 => {
+                    image::RgbImage::from_raw(w, h, data[..pixels * 3].to_vec()).map(image::DynamicImage::ImageRgb8)
+                }
+                Some("DeviceGray") if data.len() >= pixels => {
+                    image::GrayImage::from_raw(w, h, data[..pixels].to_vec()).map(image::DynamicImage::ImageLuma8)
+                }
+                _ => None,
+            }
+        }
+        // Black-and-white fax encoding, as office scanners store pages (CCITT Group 4, or Group 3
+        // in its one-dimensional form).
+        ["CCITTFaxDecode"] => pdf_fax_image(doc, picture, w, h),
+        _ => None,
+    }
+}
+
+/// A black-and-white page in fax encoding. Forms this reader does not know (two-dimensional
+/// Group 3, rows aligned to bytes) are left out, not guessed.
+fn pdf_fax_image(doc: &pdf_extract::Document, picture: &pdf_extract::xobject::PdfImage, w: u32, h: u32) -> Option<image::DynamicImage> {
+    use pdf_extract::Object;
+    if w as u64 * h as u64 > 150_000_000 {
+        return None;
+    }
+    let dict = picture.origin_dict;
+    let follow = |o: &Object| -> Option<Object> {
+        match o {
+            Object::Reference(id) => doc.get_object(*id).ok().cloned(),
+            other => Some(other.clone()),
+        }
+    };
+    // The encoding's settings: a dictionary, or a list holding one.
+    let parms = dict.get(b"DecodeParms").ok().and_then(follow).and_then(|o| match o {
+        Object::Array(a) => a.first().and_then(follow),
+        other => Some(other),
+    });
+    let parms = parms.as_ref().and_then(|o| o.as_dict().ok());
+    let int = |key: &[u8], default: i64| parms.and_then(|p| p.get(key).ok()).and_then(|o| o.as_i64().ok()).unwrap_or(default);
+    let flag = |key: &[u8]| parms.and_then(|p| p.get(key).ok()).and_then(|o| o.as_bool().ok()).unwrap_or(false);
+    if flag(b"EncodedByteAlign") || int(b"Columns", 1728) != w as i64 {
+        return None;
+    }
+    let k = int(b"K", 0);
+    // Black is drawn black unless the picture says its values are the other way round (one of
+    // "BlackIs1" and a reversed "Decode", not both).
+    let reversed = dict.get(b"Decode").ok().and_then(|o| o.as_array().ok()).and_then(|a| a.first()).and_then(|o| o.as_float().ok().or_else(|| o.as_i64().ok().map(|i| i as f32))).is_some_and(|first| first > 0.5);
+    let (black, white) = if flag(b"BlackIs1") != reversed { (255u8, 0u8) } else { (0u8, 255u8) };
+    let mut pixels: Vec<u8> = Vec::with_capacity(w as usize * h as usize);
+    let mut rows = 0u32;
+    let mut line = |transitions: &[u32]| {
+        if rows < h {
+            pixels.extend(fax::decoder::pels(transitions, w).map(|c| if c == fax::Color::Black { black } else { white }));
+            rows += 1;
+        }
+    };
+    let data = picture.content.iter().copied();
+    match k {
+        k if k < 0 => fax::decoder::decode_g4(data, w, Some(h), &mut line)?,
+        0 => fax::decoder::decode_g3(data, &mut line)?,
+        _ => return None,
+    }
+    // A page with no rows at all was not understood; missing rows at the end are left white.
+    if rows == 0 {
+        return None;
+    }
+    pixels.resize(w as usize * h as usize, white);
+    image::GrayImage::from_raw(w, h, pixels).map(image::DynamicImage::ImageLuma8)
 }
 
 fn save_png(img: &image::DynamicImage, path: &Path) -> Result<()> {
@@ -716,6 +1093,106 @@ fn docx_xml_to_text(xml: &str) -> String {
             "tab" => out.push('\t'),
             "br" | "cr" => out.push('\n'),
             _ => {}
+        }
+    }
+    out
+}
+
+/// The text of an OpenDocument file (LibreOffice and others): a text document (.odt), a spreadsheet
+/// (.ods) or a presentation (.odp). All three keep their content in `content.xml`.
+fn odf_text(input: &Path) -> Result<String> {
+    let mut zip = zip::ZipArchive::new(fs::File::open(input)?).context("not a valid OpenDocument file")?;
+    let xml = zip_entry(&mut zip, "content.xml").context("not an OpenDocument file")?;
+    Ok(odf_xml_to_text(&xml))
+}
+
+/// Paragraphs become lines; a table (a sheet, or a table in a text document) becomes one line per
+/// row with cells separated by tabs; sheets and slides get a heading line. Spreadsheet cells are
+/// read as they are displayed, except dates, which are written as the file stores them (2026-12-09).
+fn odf_xml_to_text(xml: &str) -> String {
+    static TAG: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<(/?)([a-zA-Z]+:[a-zA-Z-]+)\b([^>]*?)(/?)>|<[^>]*>").unwrap());
+    static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\btable:name="([^"]*)""#).unwrap());
+    static REPEAT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"\btable:number-columns-repeated="([0-9]+)""#).unwrap());
+    static SPACES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\btext:c="([0-9]+)""#).unwrap());
+    static DATE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"\boffice:date-value="([0-9T:.-]+)""#).unwrap());
+    let spreadsheet = xml.contains("<office:spreadsheet");
+    let mut date: Option<String> = None;
+    let mut out = String::new();
+    // Text is only taken inside paragraphs and headings; inside a table it goes to the current cell.
+    let (mut in_text, mut tables, mut slides, mut last) = (0u32, 0u32, 0u32, 0usize);
+    let mut row: Vec<String> = Vec::new();
+    let (mut cell, mut repeat, mut row_chars) = (String::new(), 1usize, 0usize);
+    for m in TAG.captures_iter(xml) {
+        let whole = m.get(0).unwrap();
+        if in_text > 0 {
+            let text = decode_xml(&xml[last..whole.start()]);
+            if tables > 0 { cell.push_str(&text.replace(['\t', '\n', '\r'], " ")) } else { out.push_str(&text) }
+        }
+        last = whole.end();
+        let Some(name) = m.get(2).map(|n| n.as_str()) else { continue };
+        let (closing, attrs, empty) = (!m[1].is_empty(), m.get(3).map_or("", |a| a.as_str()), !m[4].is_empty());
+        let target = if tables > 0 { &mut cell } else { &mut out };
+        match name {
+            "text:p" | "text:h" if empty => {}
+            "text:p" | "text:h" if closing => {
+                in_text = in_text.saturating_sub(1);
+                // A cell with several paragraphs keeps them on one line.
+                target.push(if tables > 0 { ' ' } else { '\n' });
+            }
+            "text:p" | "text:h" => in_text += 1,
+            "text:tab" if in_text > 0 => target.push(if tables > 0 { ' ' } else { '\t' }),
+            "text:line-break" if in_text > 0 => target.push(if tables > 0 { ' ' } else { '\n' }),
+            "text:s" if in_text > 0 => {
+                let n = SPACES.captures(attrs).and_then(|c| c[1].parse::<usize>().ok()).unwrap_or(1).min(100);
+                target.extend(std::iter::repeat_n(' ', n));
+            }
+            "table:table" if closing => tables = tables.saturating_sub(1),
+            "table:table" if !empty => {
+                tables += 1;
+                if let Some(n) = NAME.captures(attrs).filter(|_| tables == 1 && spreadsheet) {
+                    out.push_str(&format!("--- Sheet: {} ---\n", decode_xml(&n[1]).replace(['\n', '\r'], " ")));
+                }
+            }
+            "table:table-cell" | "table:covered-table-cell" if tables == 1 => {
+                if !closing {
+                    cell.clear();
+                    repeat = REPEAT.captures(attrs).and_then(|c| c[1].parse::<usize>().ok()).unwrap_or(1);
+                    date = DATE.captures(attrs).map(|c| c[1].replace('T', " ").trim_end_matches(" 00:00:00").to_string());
+                }
+                if closing || empty {
+                    // Empty cells are often "repeated" up to the edge of the sheet: kept only as gaps
+                    // before a later cell (trailing ones are dropped with the row).
+                    let text = date.take().unwrap_or_else(|| cell.trim().to_string());
+                    let times = repeat.min(if text.is_empty() { XLSX_COLUMNS } else { 1000 });
+                    for _ in 0..times {
+                        if row.len() >= XLSX_COLUMNS || row_chars > MAX_CHARS {
+                            break;
+                        }
+                        row_chars += text.chars().count().min(XLSX_CELL_CHARS);
+                        row.push(text.chars().take(XLSX_CELL_CHARS).collect());
+                    }
+                    cell.clear();
+                }
+            }
+            "table:table-row" if closing && tables == 1 => {
+                if row.iter().any(|c| !c.is_empty()) {
+                    out.push_str(row.join("\t").trim_end_matches('\t'));
+                    out.push('\n');
+                }
+                row.clear();
+                row_chars = 0;
+            }
+            "draw:page" if !closing => {
+                slides += 1;
+                out.push_str(&format!("--- Slide {slides} ---\n"));
+            }
+            _ => {}
+        }
+        if out.len() > 4 * MAX_CHARS || cell.len() > 4 * MAX_CHARS {
+            break;
         }
     }
     out
@@ -789,6 +1266,8 @@ fn xlsx_text(input: &Path) -> Result<String> {
     let shared = zip_entry(&mut zip, "xl/sharedStrings.xml").map(|x| xlsx_shared_strings(&x)).unwrap_or_default();
     let names = zip_entry(&mut zip, "xl/workbook.xml").map(|x| xlsx_sheet_names(&x)).unwrap_or_default();
     let dates = zip_entry(&mut zip, "xl/styles.xml").map(|x| xlsx_date_styles(&x)).unwrap_or_default();
+    // Workbooks from old Mac versions of Excel count days from 1904, not 1900: 1462 days later.
+    let shift = if zip_entry(&mut zip, "xl/workbook.xml").is_some_and(|x| xlsx_counts_from_1904(&x)) { 1462.0 } else { 0.0 };
     let mut out = String::new();
     for (i, (_, name)) in sheets.iter().enumerate() {
         // Sheet names only when they can be matched with certainty (same count, same order).
@@ -797,7 +1276,7 @@ fn xlsx_text(input: &Path) -> Result<String> {
             out.push_str(&format!("--- Sheet: {title} ---\n(this sheet could not be read)\n"));
             continue;
         };
-        out.push_str(&format!("--- Sheet: {title} ---\n{}\n", xlsx_sheet_to_text(&xml, &shared, &dates).trim_end()));
+        out.push_str(&format!("--- Sheet: {title} ---\n{}\n", xlsx_sheet_to_text_from(&xml, &shared, &dates, shift).trim_end()));
         if out.len() > 4 * MAX_CHARS {
             break;
         }
@@ -897,7 +1376,19 @@ fn xlsx_number(v: &str) -> String {
     }
 }
 
+fn xlsx_counts_from_1904(workbook_xml: &str) -> bool {
+    static PR: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"<(?:\w+:)?workbookPr\b[^>]*?\bdate1904=["'](1|true)["']"#).unwrap());
+    PR.is_match(workbook_xml)
+}
+
+#[cfg(test)]
 fn xlsx_sheet_to_text(xml: &str, shared: &[String], dates: &[bool]) -> String {
+    xlsx_sheet_to_text_from(xml, shared, dates, 0.0)
+}
+
+/// `shift`: days to add to a date's number (see `xlsx_counts_from_1904`).
+fn xlsx_sheet_to_text_from(xml: &str, shared: &[String], dates: &[bool], shift: f64) -> String {
     static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?s)</row>|<c\b([^>]*?)(/?)>|<v\b[^>/]*>([^<]*)</v>|<t\b[^>/]*>([^<]*)</t>").unwrap()
     });
@@ -920,7 +1411,7 @@ fn xlsx_sheet_to_text(xml: &str, shared: &[String], dates: &[bool]) -> String {
             let text = match kind.as_str() {
                 "s" => v.trim().parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default(),
                 "b" => if v.trim() == "1" { "TRUE".into() } else { "FALSE".into() },
-                "" | "n" => v.trim().parse().ok().filter(|_| date).and_then(xlsx_date).unwrap_or_else(|| xlsx_number(v)),
+                "" | "n" => v.trim().parse().ok().filter(|_| date).and_then(|n: f64| xlsx_date(if n >= 1.0 { n + shift } else { n })).unwrap_or_else(|| xlsx_number(v)),
                 _ => decode_xml(v),
             };
             set_cell(&mut row, column, clean(text));
@@ -1026,6 +1517,11 @@ mod tests {
             ["0.3", "123456789012345680", "42", "1.5E-7", "1.2345678901234567E-20", "0.0000000000000000"]
         );
         // A duration format is not a date; a hostile sheet can't fill the memory; far columns are left out.
+        // A workbook that counts from 1904 (old Mac Excel): the same day has a number 1462 smaller.
+        assert!(xlsx_counts_from_1904(r#"<workbook><workbookPr date1904="1" defaultThemeVersion="1"/></workbook>"#));
+        assert!(xlsx_counts_from_1904("<x:workbook><x:workbookPr date1904='true'/></x:workbook>"));
+        assert!(!xlsx_counts_from_1904(r#"<workbook><workbookPr date1904="0"/></workbook>"#) && !xlsx_counts_from_1904("<workbook><workbookPr/></workbook>"));
+        assert_eq!(xlsx_sheet_to_text_from(r#"<row><c r="A1" s="0"><v>44903</v></c><c r="B1" s="0"><v>0.5</v></c></row>"#, &[], &[true], 1462.0), "2026-12-09\t12:00:00\n");
         assert_eq!(xlsx_date_styles(r#"<numFmts><numFmt numFmtId="170" formatCode="[h]:mm:ss"/></numFmts><cellXfs><xf numFmtId="170"/></cellXfs>"#), [false]);
         let long = vec!["x".repeat(1_000_000)];
         let hostile = r#"<row><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>0</v></c></row>"#.repeat(500);
@@ -1039,6 +1535,207 @@ mod tests {
 
         let slide = r#"<p:sld><p:txBody><a:p><a:r><a:t>Title &amp; </a:t></a:r><a:r><a:t>more</a:t></a:r></a:p><a:p><a:r><a:t>Line</a:t></a:r><a:br/><a:r><a:t>two</a:t></a:r></a:p><a:p><a:endParaRPr/></a:p></p:txBody></p:sld>"#;
         assert_eq!(pptx_xml_to_text(slide), "Title & more\nLine\ntwo\n\n");
+    }
+
+    /// A PDF whose pages are pictures (as a scanner makes): `pages` gives each page's image as
+    /// (filter, colour space, data).
+    fn scanned_pdf(path: &Path, pages: Vec<(Option<&str>, &str, Vec<u8>)>, (w, h): (i64, i64)) {
+        use pdf_extract::{Dictionary, Document, Object, Stream};
+        let name = |n: &str| Object::Name(n.as_bytes().to_vec());
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut kids = Vec::new();
+        for (filter, colours, data) in pages {
+            let mut d = Dictionary::new();
+            d.set("Type", name("XObject"));
+            d.set("Subtype", name("Image"));
+            d.set("Width", w);
+            d.set("Height", h);
+            d.set("ColorSpace", name(colours));
+            d.set("BitsPerComponent", 8);
+            let mut image = Stream::new(d, data);
+            match filter {
+                Some("FlateDecode") => image.compress().unwrap(),
+                Some(f) => image.dict.set("Filter", name(f)),
+                None => {}
+            }
+            let image = doc.add_object(image);
+            let content = doc.add_object(Stream::new(Dictionary::new(), format!("q {w} 0 0 {h} 0 0 cm /Im0 Do Q").into_bytes()));
+            let mut xobjects = Dictionary::new();
+            xobjects.set("Im0", Object::Reference(image));
+            let mut resources = Dictionary::new();
+            resources.set("XObject", Object::Dictionary(xobjects));
+            let mut page = Dictionary::new();
+            page.set("Type", name("Page"));
+            page.set("Parent", Object::Reference(pages_id));
+            page.set("Resources", Object::Dictionary(resources));
+            page.set("Contents", Object::Reference(content));
+            page.set("MediaBox", vec![0.into(), 0.into(), w.into(), h.into()]);
+            kids.push(Object::Reference(doc.add_object(page)));
+        }
+        let mut tree = Dictionary::new();
+        tree.set("Type", name("Pages"));
+        tree.set("Count", kids.len() as i64);
+        tree.set("Kids", kids);
+        doc.objects.insert(pages_id, Object::Dictionary(tree));
+        let mut catalog = Dictionary::new();
+        catalog.set("Type", name("Catalog"));
+        catalog.set("Pages", Object::Reference(pages_id));
+        let catalog = doc.add_object(catalog);
+        doc.trailer.set("Root", Object::Reference(catalog));
+        doc.save(path).unwrap();
+    }
+
+    #[test]
+    fn scanned_pdf_pages_become_pictures() {
+        let dir = std::env::temp_dir().join(format!("lychnos-scan-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (w, h) = (60u32, 40u32);
+        let rgb = image::RgbImage::from_pixel(w, h, image::Rgb([200, 30, 30]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&rgb).unwrap();
+        let grey = vec![90u8; (w * h) as usize];
+        // Page 1 a JPEG, page 2 compressed RGB pixels, page 3 plain grey pixels, page 4 an
+        // encoding Lychnos doesn't read (JBIG2), page 5 a JPEG again (not reached: pictures are pages 1 to N).
+        let pdf = dir.join("scan.pdf");
+        scanned_pdf(&pdf, vec![
+            (Some("DCTDecode"), "DeviceRGB", jpeg.clone()),
+            (Some("FlateDecode"), "DeviceRGB", rgb.clone().into_raw()),
+            (None, "DeviceGray", grey),
+            (Some("JBIG2Decode"), "DeviceGray", vec![0; 16]),
+            (Some("DCTDecode"), "DeviceRGB", jpeg.clone()),
+        ], (w as i64, h as i64));
+        assert_eq!(pdf_page_images(&pdf, &dir).unwrap(), 3);
+        assert_eq!(fs::read_to_string(dir.join("pages.txt")).unwrap(), "3 5");
+        for (k, colour) in [(1, [200u8, 30, 30]), (2, [200, 30, 30]), (3, [90, 90, 90])] {
+            let page = image::open(dir.join(format!("page-{k:02}.png"))).unwrap().to_rgb8();
+            assert_eq!((page.width(), page.height()), (w, h));
+            let px = page.get_pixel(w / 2, h / 2).0;
+            assert!(px.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 12), "page {k}: {px:?}");
+            assert!(dir.join(format!("page-{k:02}-thumb.png")).exists());
+        }
+        assert!(!dir.join("page-04.png").exists());
+        // A black-and-white page in fax encoding (CCITT Group 4): left half black, right half white.
+        let fax_pdf = dir.join("fax.pdf");
+        let mut enc = fax::encoder::Encoder::new(fax::VecWriter::new());
+        for _ in 0..h {
+            enc.encode_line((0..w).map(|x| if x < w / 2 { fax::Color::Black } else { fax::Color::White }), w).unwrap();
+        }
+        scanned_pdf(&fax_pdf, vec![(Some("CCITTFaxDecode"), "DeviceGray", enc.finish().unwrap().finish())], (w as i64, h as i64));
+        let mut doc = pdf_extract::Document::load(&fax_pdf).unwrap();
+        let picture = doc.objects.iter().find(|(_, o)| o.as_stream().is_ok_and(|s| s.dict.get(b"Subtype").is_ok_and(|t| t.as_name().is_ok_and(|n| n == b"Image")))).map(|(id, _)| *id).unwrap();
+        let mut parms = pdf_extract::Dictionary::new();
+        parms.set("K", -1);
+        parms.set("Columns", w as i64);
+        parms.set("Rows", h as i64);
+        let d = &mut doc.get_object_mut(picture).unwrap().as_stream_mut().unwrap().dict;
+        d.set("DecodeParms", pdf_extract::Object::Dictionary(parms));
+        d.set("BitsPerComponent", 1);
+        doc.save(&fax_pdf).unwrap();
+        let out = dir.join("fax");
+        fs::create_dir_all(&out).unwrap();
+        assert_eq!(pdf_page_images(&fax_pdf, &out).unwrap(), 1);
+        let page = image::open(out.join("page-01.png")).unwrap().to_luma8();
+        assert_eq!((page.width(), page.height()), (w, h));
+        assert!(page.get_pixel(5, h / 2).0[0] < 40 && page.get_pixel(w - 5, h / 2).0[0] > 215);
+        // A page the PDF says is turned a quarter is stored turned: wide becomes tall.
+        let turned = dir.join("turned.pdf");
+        scanned_pdf(&turned, vec![(Some("DCTDecode"), "DeviceRGB", jpeg.clone())], (w as i64, h as i64));
+        let mut doc = pdf_extract::Document::load(&turned).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        doc.get_dictionary_mut(page).unwrap().set("Rotate", 90);
+        doc.save(&turned).unwrap();
+        let out = dir.join("turned");
+        fs::create_dir_all(&out).unwrap();
+        assert_eq!(pdf_page_images(&turned, &out).unwrap(), 1);
+        let page = image::open(out.join("page-01.png")).unwrap();
+        assert_eq!((page.width(), page.height()), (h, w));
+        // Hostile sizes are refused, not allocated: a picture that claims to be far larger than its data.
+        let lie = dir.join("lie.pdf");
+        scanned_pdf(&lie, vec![(None, "DeviceRGB", vec![1, 2, 3])], (19_000, 19_000));
+        let out = dir.join("lie");
+        fs::create_dir_all(&out).unwrap();
+        assert_eq!(pdf_page_images(&lie, &out).unwrap(), 0);
+        // More pages than a message can hold: only the first ones.
+        let long = dir.join("long.pdf");
+        scanned_pdf(&long, (0..MAX_SCAN_PAGES + 3).map(|_| (Some("DCTDecode"), "DeviceRGB", jpeg.clone())).collect(), (w as i64, h as i64));
+        let out = dir.join("long");
+        fs::create_dir_all(&out).unwrap();
+        assert_eq!(pdf_page_images(&long, &out).unwrap(), MAX_SCAN_PAGES);
+        assert_eq!(fs::read_to_string(out.join("pages.txt")).unwrap(), format!("{MAX_SCAN_PAGES} {}", MAX_SCAN_PAGES + 3));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pages_of_a_pdf_can_be_chosen() {
+        assert_eq!(parse_pages("", 5).unwrap(), [1, 2, 3, 4, 5]);
+        assert_eq!(parse_pages(" 5-7, 2 ;2", 9).unwrap(), [2, 5, 6, 7]);
+        assert_eq!(parse_pages("3–4", 9).unwrap(), [3, 4]);
+        for bad in ["0", "4-2", "10", "1-10", "a", "1-", "-3", "2-3-4"] {
+            assert!(parse_pages(bad, 9).is_err(), "{bad}");
+        }
+        assert_eq!(pages_label(&[2, 5, 6, 7, 9]), "2, 5-7, 9");
+        // An attached PDF of three pages, as the helper leaves it.
+        let tmp = std::env::temp_dir().join(format!("lychnos-pages-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let paths = Paths::new(tmp.join("LychnosData"));
+        let id = new_id().unwrap();
+        let dir = pending_root(&paths).join(&id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("text.txt"), "one\n\x0ctwo\x0cthree").unwrap();
+        keep_pdf_pages(&dir).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("text.txt")).unwrap(), "one\n\ntwo\n\nthree");
+        let a = Attachment { id: id.clone(), name: "doc.pdf".into(), kind: "document".into(), chars: 15, pages: 3, selected: String::new() };
+        fs::write(dir.join("meta.json"), serde_json::to_string(&a).unwrap()).unwrap();
+        let chosen = set_pages(&paths, &id, "3, 1").unwrap();
+        assert_eq!((chosen.selected.as_str(), chosen.pages), ("1, 3", 3));
+        let text = fs::read_to_string(dir.join("text.txt")).unwrap();
+        assert_eq!(text, "--- Page 1 ---\none\n\n--- Page 3 ---\nthree");
+        assert_eq!(chosen.chars, text.chars().count());
+        assert!(set_pages(&paths, &id, "4").is_err());
+        assert!(set_pages(&paths, "../x", "1").is_err());
+        // What the model is told, then back to all pages.
+        let stored = commit(&paths, "chat1", std::slice::from_ref(&id)).unwrap();
+        let content = model_content(&paths, "chat1", "Q", &stored, false).unwrap();
+        assert!(content.as_str().unwrap().contains("\"doc.pdf\" (only pages 1, 3 of its 3)"), "{content}");
+        fs::rename(files_root(&paths, "chat1").unwrap().join(&id), &dir).unwrap();
+        let all = set_pages(&paths, &id, "").unwrap();
+        assert_eq!((all.selected.as_str(), all.chars), ("", 15));
+        // Pages with no text at all are "no text", and attachments saved before this still load.
+        fs::write(dir.join("text.txt"), "\x0c \x0c").unwrap();
+        fs::remove_file(dir.join("pages.txt")).unwrap();
+        keep_pdf_pages(&dir).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("text.txt")).unwrap(), "");
+        assert!(!dir.join("pages.txt").exists());
+        let old: Attachment = serde_json::from_str(r#"{"id":"a","name":"n","kind":"document","chars":3}"#).unwrap();
+        assert_eq!((old.pages, old.selected.as_str()), (0, ""));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn opendocument_text() {
+        let odt = r#"<office:document-content><office:body><office:text><text:h text:outline-level="1">Title &amp; more</text:h>
+            <text:p text:style-name="P1">First<text:s text:c="3"/>line<text:tab/>tabbed<text:line-break/>second <text:span>bold</text:span></text:p><text:p/>
+            <table:table table:name="Table1"><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p><text:p>c</text:p></table:table-cell></table:table-row></table:table>
+            </office:text></office:body></office:document-content>"#;
+        assert_eq!(odf_xml_to_text(odt), "Title & more\nFirst   line\ttabbed\nsecond bold\na\tb c\n");
+        let ods = r#"<office:spreadsheet><table:table table:name="Sales &amp; costs"><table:table-column table:number-columns-repeated="16384"/>
+            <table:table-row><table:table-cell office:value-type="string"><text:p>Product</text:p></table:table-cell><table:table-cell table:number-columns-repeated="2"/><table:table-cell office:value-type="float" office:value="19.989999999999998"><text:p>19.99</text:p></table:table-cell><table:table-cell table:number-columns-repeated="16380"/></table:table-row>
+            <table:table-row table:number-rows-repeated="1048574"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+            <table:table-row><table:table-cell office:value-type="date" office:date-value="2026-12-09"><text:p>09/12/2026</text:p></table:table-cell><table:table-cell table:number-columns-repeated="3" office:value-type="string"><text:p>x</text:p></table:table-cell></table:table-row>
+            </table:table><table:table table:name="Empty"/></office:spreadsheet>"#;
+        assert_eq!(odf_xml_to_text(ods), "--- Sheet: Sales & costs ---\nProduct\t\t\t19.99\n2026-12-09\tx\tx\tx\n");
+        let odp = r#"<office:presentation><draw:page draw:name="page1"><draw:frame><draw:text-box><text:p>Review</text:p></draw:text-box></draw:frame></draw:page><draw:page><text:list><text:list-item><text:p>Point</text:p></text:list-item></text:list></draw:page></office:presentation>"#;
+        assert_eq!(odf_xml_to_text(odp), "--- Slide 1 ---\nReview\n--- Slide 2 ---\nPoint\n");
+        // A hostile sheet (huge repeats with text) stays bounded.
+        let hostile = format!(r#"<table:table table:name="s">{}</table:table>"#, r#"<table:table-row><table:table-cell table:number-columns-repeated="1000000"><text:p>yyyyyyyyyy</text:p></table:table-cell></table:table-row>"#.repeat(2000));
+        assert!(odf_xml_to_text(&hostile).len() <= 4 * MAX_CHARS + 12_000);
+        // So does one row of many long repeated cells.
+        let long = "y".repeat(30_000);
+        let cells = format!(r#"<table:table-cell table:number-columns-repeated="1000"><text:p>{long}</text:p></table:table-cell>"#).repeat(17);
+        let wide = format!(r#"<table:table table:name="s"><table:table-row>{cells}</table:table-row></table:table>"#);
+        assert!(odf_xml_to_text(&wide).len() <= MAX_CHARS + 40_000);
     }
 
     /// Writes a small workbook and a small presentation as real files and reads them back.
@@ -1082,8 +1779,14 @@ mod tests {
     #[test]
     #[ignore]
     fn real_office_files() {
-        for (var, read) in [("LYCHNOS_TEST_XLSX", xlsx_text as fn(&Path) -> Result<String>), ("LYCHNOS_TEST_PPTX", pptx_text)] {
-            let path = std::env::var(var).expect("set the variable to a file");
+        for (var, read) in [
+            ("LYCHNOS_TEST_XLSX", xlsx_text as fn(&Path) -> Result<String>),
+            ("LYCHNOS_TEST_PPTX", pptx_text),
+            ("LYCHNOS_TEST_ODT", odf_text),
+            ("LYCHNOS_TEST_ODS", odf_text),
+            ("LYCHNOS_TEST_ODP", odf_text),
+        ] {
+            let Ok(path) = std::env::var(var) else { continue };
             println!("{var}:\n{}", read(Path::new(&path)).unwrap());
         }
     }
@@ -1169,6 +1872,41 @@ not really").unwrap();
 
     /// The whole path the app uses: a picture added → read in the sandbox → only fresh copies kept,
     /// with no sandbox access left on them. `cargo build && cargo test --lib -- --ignored whole_path`
+    /// Every file in a folder the developer gives, attached the way the app does it (through the
+    /// sandboxed helper), then turned into what the model receives. Offline. Build the app first:
+    /// `LYCHNOS_TEST_DIR=… cargo test --lib real_files_through_the_sandbox -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_files_through_the_sandbox() {
+        std::env::set_var("LYCHNOS_TEST_WORKER_EXE", Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/lychnos.exe"));
+        let from = PathBuf::from(std::env::var("LYCHNOS_TEST_DIR").expect("set LYCHNOS_TEST_DIR to a folder of files"));
+        let tmp = std::env::temp_dir().join("lychnos-real-files-test");
+        let _ = fs::remove_dir_all(&tmp);
+        let paths = Paths::new(tmp.join("LychnosData"));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut files: Vec<PathBuf> = fs::read_dir(&from).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            match rt.block_on(add_file_pages(&paths, &f)) {
+                Err(e) => println!("{name}: REFUSED: {e:#}"),
+                Ok(added) => {
+                    for a in &added {
+                        println!("{name}: {} \"{}\" {} characters, {} pages{}", a.attachment.kind, a.attachment.name, a.attachment.chars, a.attachment.pages, a.note.as_deref().map(|n| format!(" | note: {n}")).unwrap_or_default());
+                    }
+                    let ids: Vec<String> = added.iter().map(|a| a.attachment.id.clone()).collect();
+                    let stored = commit(&paths, "chat1", &ids).unwrap();
+                    let content = model_content(&paths, "chat1", "Question", &stored, true).unwrap();
+                    match content.as_array() {
+                        Some(parts) => println!("    the model gets {} image(s)", parts.len() - 1),
+                        None => println!("    the model gets: {}", content.as_str().unwrap().replace('\n', " ⏎ ").chars().take(330).collect::<String>()),
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     #[ignore]
     fn whole_path_leaves_no_sandbox_access() {
@@ -1189,12 +1927,28 @@ not really").unwrap();
             let acl = String::from_utf8_lossy(&out.stdout).to_string();
             assert!(!acl.contains("S-1-15-2"), "sandbox access left on {f}: {acl}");
         }
+        // A scanned PDF goes the same way and comes back as one image per page.
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&image::RgbImage::from_pixel(600, 800, image::Rgb([240, 240, 230]))).unwrap();
+        scanned_pdf(&tmp.join("scan.pdf"), vec![(Some("DCTDecode"), "DeviceRGB", jpeg.clone()), (Some("DCTDecode"), "DeviceRGB", jpeg)], (600, 800));
+        let pages = rt.block_on(add_file_pages(&paths, &tmp.join("scan.pdf"))).unwrap();
+        assert_eq!(pages.iter().map(|p| p.attachment.name.as_str()).collect::<Vec<_>>(), ["scan.pdf · page 1 of 2", "scan.pdf · page 2 of 2"]);
+        for p in &pages {
+            assert_eq!(p.attachment.kind, "image");
+            let dir = pending_root(&paths).join(&p.attachment.id);
+            assert!(dir.join("image.png").exists() && dir.join("meta.json").exists());
+            let out = std::process::Command::new("icacls").arg(dir.join("image.png")).output().unwrap();
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("S-1-15-2"), "sandbox access left on a page picture");
+        }
+        // Only the page pictures are left: the folder the PDF was read in is gone.
+        assert_eq!(fs::read_dir(pending_root(&paths)).unwrap().count(), 1 + pages.len());
+        println!("scanned PDF through the sandbox: {} page pictures", pages.len());
         let _ = fs::remove_dir_all(&tmp);
     }
 
     async fn add_pasted_text(paths: &Paths, name: &str, text: &str) -> Result<Added> {
         let b = text.as_bytes().to_vec();
-        add_from(paths, name, Source::Bytes(b.clone()), &b, b.len() as u64).await
+        add_from(paths, name, Source::Bytes(b.clone()), &b, b.len() as u64).await?.into_iter().next().context("nothing added")
     }
 
     #[test]

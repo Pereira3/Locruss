@@ -9,7 +9,7 @@ What is still to do, **most important first**. Finished work, and the decisions 
 |---|---|---|
 | 1 | Improvements to what exists: models, attachments, images, web search, engines | Now |
 | 2 | Security follow-ups (residual risks) | Open |
-| 3 | Release follow-ups (code signing is not planned: it costs money) | Open |
+| 3 | Release follow-ups | Open |
 | 4 | **Coding coworker**: agent mode for a project folder (phase 5) | After 1 to 3 |
 | 5 | MCP tools: local files, other apps (phase 4b) | Planned, low priority: shortly before other platforms |
 | 6 | Other platforms: **Linux**, **macOS**, **phones (Android first)** | Later |
@@ -21,10 +21,9 @@ See also **Known limitations** at the end.
 ## 1. Improvements to what exists — now
 
 ### Models and memory
-- Models **split into several files** (`-00001-of-0000N`) can be imported from the PC, but not yet downloaded
-  from a Hugging Face link (download the parts, then import them). Repositories that need a Hugging Face login
-  (gated). An import that is interrupted by a crash can leave an unfinished `local-….gguf.part` in the models
-  folder; it is removed at the next start.
+- Repositories that need a Hugging Face login (gated).
+- Joining a split model needs about twice its size in free disk space; resumed downloads trust parts already in
+  the parts folder (verified when first downloaded).
 - Context: estimate for discrete GPUs using *free* VRAM (DXGI `QueryVideoMemoryInfo`) instead of total; a
   quantized KV cache option (`--cache-type-k q8_0`) to halve its memory; warn during a chat when the conversation
   approaches the context limit.
@@ -41,10 +40,14 @@ See also **Known limitations** at the end.
   really is) were measured on one PC with a built-in GPU. Adjust them after trying an NVIDIA and an AMD card.
 
 ### Attachments
-- OpenDocument (.odt, .ods, .odp); old Office formats (.doc, .xls, .ppt). In Excel files, charts and pictures
-  are not read, and a workbook made on a Mac with the 1904 date system shows dates four years early.
-- Scanned PDFs (pictures only): OCR, or render pages as images for a vision model.
-- Choosing which pages of a long PDF to send; images inside documents.
+- Old Office formats (.doc, .xls, .ppt). In Excel and OpenDocument files, charts and pictures are not read; in
+  OpenDocument files, speaker notes, comments and text kept by tracked changes are read along with the rest.
+- Scanned PDFs: pages are added as images when each page is a JPEG, a plain picture or a black-and-white fax
+  encoding (CCITT Group 4, one-dimensional Group 3), up to 10 pages. Not yet: JBIG2 (no decoder to rely on),
+  two-dimensional Group 3, JPEG 2000, scans with a hidden text layer of poor quality, OCR,
+  pages stored as several strips (only the largest is used), and scans whose pictures are defined on the page
+  tree or inside a form.
+- Images inside documents; choosing pages of a scanned PDF (its first 10 pages are used) or of a Word file.
 
 ### Creating images
 - Keep the image model loaded between images (`sd-server`, with the same port/key protections as the chat engine)
@@ -53,7 +56,7 @@ See also **Known limitations** at the end.
   to change only part of a picture (`--mask`); several reference pictures at once (FLUX.2 supports it).
 
 ### Engines
-- Experimental builds (ROCm, SYCL, OpenVINO) are offered but never recommended. Benchmark them against Vulkan on
+- Experimental builds (ROCm, SYCL, OpenVINO) are hidden behind "Show advanced options" and never recommended. Benchmark them against Vulkan on
   the same model (tokens/second, load time, stability) and promote any that are clearly better.
 
 ### Web search
@@ -61,7 +64,9 @@ See also **Known limitations** at the end.
   Lychnos now spaces its searches and leaves DuckDuckGo alone for five minutes after a block;
   Brave Search and SearXNG are the alternatives. Consider bundling an easy SearXNG option; a second no-key provider
   (e.g. Mojeek) only if its terms allow this use. **No automatic fallback** between providers (decided 2026-12-06).
-- Pages that need JavaScript to show content return little text.
+- Pages that build their content with JavaScript can't be read: Lychnos never runs a site's code. The AI is
+  told so and uses another result. Kept as a limit by decision (running site code would let it make its own
+  connections).
 - Past turns' web results are not resent to the model in later messages (only the final answers are), to save
   context.
 
@@ -79,38 +84,32 @@ See also **Known limitations** at the end.
   software can log; run it only where that is acceptable.
 - **Keeping the image model loaded (`sd-server`) is a security decision, not just speed.** Unlike `sd-cli`
   (which opens no port), the server listens on a local port, has a built-in web page, writes previews to an
-  output folder and has download options. It can be given a key file and `127.0.0.1` only, but it should come
-  after the Windows-level network block for the engines, with its own review.
+  output folder and has download options. It can be given a key file and `127.0.0.1` only, but a sandbox
+  without network (as `sd-cli` now runs in) also blocks that port, so it needs its own design and review.
 - **Residual risks** (documented, no simple fix): engine downloads trust llama.cpp's and stable-diffusion.cpp's
   GitHub releases (the fingerprint comes from the same place); a malicious model file is the strongest remaining
   route for user-added models; `latest.json` itself is unsigned (someone with repo write access could point
   "latest" at an older signed release: delete releases with known vulnerabilities); Windows/WebView2 crash dumps
   follow Windows' diagnostic settings; web pages can detect that an engine is running on localhost (but can't use
   it).
-- **Block the engines from the network at the Windows level.** Today the image engine makes no connections
-  because Lychnos never passes the options for its optional downloader / remote offloading, and tokens and proxy
-  settings are not passed on (tested); the chat engine only listens on 127.0.0.1. A Windows-enforced block (for
-  example running the image engine in an AppContainer without network capability, as the attachment reader
-  already is) would make this hold even if a future engine version changed its behaviour. Needs care: the GPU
-  drivers must still work inside the container. Also re-check the engine's options whenever its version is updated.
-- Build unsigned and sign in a separate CI step (so dependency build scripts never see the signing key).
-- Optionally re-verify the engine files at start (today: the data folder is kept where only the user can write).
+- **Block the chat engine from the network at the Windows level.** The image engine already runs in a Windows
+  sandbox with no network where the graphics driver works in it (tried with Intel graphics on Vulkan only; NVIDIA
+  and AMD drivers, and the CUDA build, are untried, and there the engine runs as before). The chat engine is
+  harder: it has to stay reachable by Lychnos on 127.0.0.1, which a sandbox without network also blocks. Also
+  re-check the engines' options whenever their version is updated.
+- Engines installed before 0.1.3 have no record of their files, so they are not re-checked before running
+  until they are updated or reinstalled in Setup.
 - The image engine's memory cap only counts its own private memory (not mapped files or shared GPU memory); the
   check before each image is the main protection. Revisit if Windows offers a better limit.
 
-## 3. Release and distribution
+## 3. Release follow-ups
 - Test reading images in the release build (the in-app update itself was verified with 0.1.1).
-- **Code signing: not planned** (decided 2026-12-09). It needs a paid certificate and Lychnos stays free of
-  costs, so the installer keeps showing Windows' SmartScreen warning; the README says how to get past it.
-  The only route left open is a free one for open-source projects (e.g. SignPath Foundation), if it is ever
-  worth the application.
 - Windows may keep showing an old icon for pinned/desktop shortcuts after an update (icon cache).
-- Update check for engine builds (today: remove and reinstall an engine in Setup to get the latest version).
 
 ## 4. Coding coworker (agent mode for a project folder)
 - **When (decided 2026-12-09):** after what already exists is fixed and improved (sections 1 to 3), not before.
 - **Goal:** Lychnos helps develop code in a folder the user chooses as the project's repository.
-- **Today (0.1.1):** `</> Code` only makes a chat a *coding chat*: it is answered by the coding model (Setup →
+- **Today:** `</> Code` only makes a chat a *coding chat*: it is answered by the coding model (Setup →
   Models for each task) with coding instructions (complete code blocks, which file a change goes in, ask for
   missing context). The model can't see any files; the user pastes code. The coworker builds on this.
 - **Design sketch:**
@@ -164,7 +163,7 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
 | Windows part | What it does | Needs a replacement on other systems |
 |---|---|---|
 | Job objects | Ends the engines with Lychnos; memory caps for the image engine and the file reader | Linux: process groups + cgroups / `prlimit`; macOS: process groups + resource limits |
-| AppContainer sandbox (`sandbox.rs`) | Reads attached files with no network and no access to the user's files | Linux: Landlock / seccomp or bubblewrap; macOS: App Sandbox |
+| AppContainer sandbox (`sandbox.rs`) | Reads attached files, and runs the image engine, with no network and no access to the user's files | Linux: Landlock / seccomp or bubblewrap; macOS: App Sandbox |
 | DXGI (`hardware.rs`) | Detects GPUs and their memory | Linux: Vulkan / sysfs; macOS: Metal |
 | ACLs (`paths.rs`) | Locks a data folder outside the profile to the user | `chmod 700` and ownership checks |
 | NSIS installer + updater | Installs and updates | Linux: AppImage / .deb; macOS: .dmg |
@@ -177,8 +176,7 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
 ### macOS
 - Apple Silicon Macs are well suited: their unified memory works like a large built-in GPU (Metal), so 8B–30B
   models run well on 16–64 GB Macs. llama.cpp publishes macOS (Metal) builds.
-- Distribution needs an Apple Developer account (~€99/year) for code signing and notarization; otherwise macOS
-  Gatekeeper blocks the app.
+- Distribution on macOS has Apple's own requirements (Gatekeeper); to be looked at when this work starts.
 - Downloaded engine programs must be signed or have the quarantine flag handled; building the engines into the app
   (as on phones) may be simpler.
 
@@ -201,7 +199,7 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
     picks them (system file picker).
   - A phone-specific model catalog and recommendation (by RAM and chip), and a phone layout for the UI.
   - Downloads of several GB on mobile data: ask first, prefer Wi-Fi.
-  - iPhone needs an Apple Developer account and the App Store; Android can start with a signed APK on GitHub.
+  - iPhone apps can only be distributed through Apple's App Store; Android can start with an APK on GitHub.
 - **Suggested order:** Android text chat with small models → reading images → iPhone → image creation as an option
   for high-end phones.
 - The figures above are estimates from published tests, not measured with Lychnos.

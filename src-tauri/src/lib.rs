@@ -129,6 +129,9 @@ fn activate_root(state: &AppState, root: PathBuf) -> anyhow::Result<()> {
         // Attachments added but never sent last time (they may hold extracted text).
         attach::clear_pending(&p);
         images::clear_work(&p);
+        engine::recover(&p);
+        #[cfg(windows)]
+        sandbox::remove_leftover_profiles();
         import::clear_unfinished(&p.models());
     }
     *state.settings.lock().unwrap() = Settings::load(&p);
@@ -258,6 +261,9 @@ struct Overview {
     image_engines: Vec<EngineView>,
     image_models: Vec<ImageModelView>,
     recommended_image: Option<String>,
+    /// After an image was made in this session: "on" when Windows blocked the image engine from the
+    /// network, otherwise why it ran without that block.
+    image_sandbox: Option<String>,
     /// The best model for editing images (only some image models can).
     recommended_editing: Option<String>,
     /// The model edits are made with now (see `images::editing_model`); None = none can edit yet.
@@ -336,6 +342,10 @@ fn overview(state: State<AppState>) -> Res<Overview> {
         image_engines: engine_views(engine::Kind::Image),
         image_models,
         recommended_image: images::recommend(hw, image_build),
+        image_sandbox: images::last_sandbox().map(|s| match s {
+            Ok(()) => "on".to_string(),
+            Err(why) => why,
+        }),
         recommended_editing: images::recommend_editing(hw, image_build),
         editing_model: images::editing_model(&paths, settings.edit_model.as_deref(), settings.image_model.as_deref()).map(|m| m.id),
         models,
@@ -374,8 +384,33 @@ async fn add_custom_model(state: State<'_, AppState>, repo: String, path: String
     let found = hf::lookup(&state.http, &repo, &paths, &state.hardware, fit_build(&state)).await.map_err(err)?;
     let file = found.files.iter().find(|f| f.path == path).ok_or("That file is no longer in the repository.")?;
     let model = hf::to_model(&found.repo, found.revision.as_deref(), found.license.as_deref(), file, found.mmproj.clone());
+    // Never "added" yet invisible: a model whose ID the list would not accept is refused here.
+    if !models::valid_id(&model.id) {
+        return Err("This model's name is too long for Lychnos to add.".into());
+    }
     models::save_custom(&paths, &model).map_err(err)?;
     Ok(model.id)
+}
+
+/// The tool that joins the parts of a split model: `llama-gguf-split`, which comes with the chat
+/// engine in use. Only a file in that engine's own folder is ever run.
+fn join_tool(state: &AppState, paths: &Paths) -> Res<PathBuf> {
+    let engine = state
+        .settings()
+        .engine
+        .and_then(|id| engine::installed(paths, &id))
+        .ok_or("This model comes in several files. Install an AI engine in Setup first: it brings the tool that joins them.")?;
+    let tool = engine.server_exe().with_file_name("llama-gguf-split.exe");
+    if !tool.is_file() {
+        return Err("The installed AI engine has no tool to join split models. Update the engine in Setup (Check for engine updates), or remove it and install it again.".into());
+    }
+    if !paths::inside_user_profile(&paths.root) {
+        paths::require_tree_owned_by_me(&engine.bin_dir)
+            .map_err(|e| format!("Lychnos won't run the AI engine's tool: {e:#}. Remove the engine in Setup and install it again."))?;
+    }
+    engine::check_unchanged(paths, &engine)
+        .map_err(|e| format!("Lychnos won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
+    Ok(tool)
 }
 
 /// Adds a text model from a `.gguf` file that is already on this PC (downloaded elsewhere, or used
@@ -403,24 +438,7 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("That file is not a text model Lychnos can load: {e:#}"))?;
     // A split model is joined with a tool that comes with the chat engine.
-    let tool = if pick.parts.len() > 1 {
-        let engine = state
-            .settings()
-            .engine
-            .and_then(|id| engine::installed(&paths, &id))
-            .ok_or("This model is split into several files. Install an AI engine in Setup first: it brings the tool that joins them.")?;
-        let tool = engine.server_exe().with_file_name("llama-gguf-split.exe");
-        if !tool.is_file() {
-            return Err("The installed AI engine has no tool to join split models. Remove the engine in Setup and install it again to get the latest version.".into());
-        }
-        if !paths::inside_user_profile(&paths.root) {
-            paths::require_tree_owned_by_me(&engine.bin_dir)
-                .map_err(|e| format!("Lychnos won't run the AI engine's tool: {e:#}. Remove the engine in Setup and install it again."))?;
-        }
-        Some(tool)
-    } else {
-        None
-    };
+    let tool = if pick.parts.len() > 1 { Some(join_tool(&state, &paths)?) } else { None };
 
     let task = "import".to_string();
     let cancel = state.begin_task(&task)?;
@@ -475,6 +493,7 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
         sha256: Some(sha),
         custom: true,
         mmproj: None,
+        parts: vec![],
     };
     if let Err(e) = models::save_custom(&paths, &model) {
         let _ = std::fs::remove_file(&dest);
@@ -505,6 +524,51 @@ async fn run_engine_install(app: &AppHandle, state: &AppState, id: &str) -> Res<
 
 #[tauri::command]
 async fn install_engine(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
+    run_engine_install(&app, &state, &id).await.map(|_| ())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineUpdate {
+    id: String,
+    installed: String,
+    /// The newest version available; `None` when it could not be found out.
+    latest: Option<String>,
+}
+
+/// For each installed engine: the newest version available. Asks GitHub, only when the user asks.
+#[tauri::command]
+async fn check_engine_updates(state: State<'_, AppState>) -> Res<Vec<EngineUpdate>> {
+    let paths = state.paths()?;
+    let mut out = Vec::new();
+    for build in engine::BUILDS {
+        let Some(info) = engine::installed(&paths, build.id) else { continue };
+        let latest = engine::latest_version(&state.http, build).await.ok();
+        out.push(EngineUpdate { id: build.id.into(), installed: info.version, latest });
+    }
+    Ok(out)
+}
+
+/// Installs the newest version of an engine over the installed one (stopping it first if it runs).
+#[tauri::command]
+async fn update_engine(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
+    not_in_preview()?;
+    not_while_generating(&state)?;
+    known_engine(&id)?;
+    let paths = state.paths()?;
+    if engine::installed(&paths, &id).is_none() {
+        return Err("That engine is not installed.".into());
+    }
+    // Checked before the model is stopped, so it is not stopped for an update that can't start.
+    if state.is_running(&format!("engine:{id}")) {
+        return Err("This engine is already being installed.".into());
+    }
+    if state.is_running("import") || models::all(&paths).iter().any(|m| state.is_running(&format!("model:{}", m.id))) {
+        return Err("Wait for the model download or import to finish before updating an engine.".into());
+    }
+    if state.server.status().engine.as_deref() == Some(id.as_str()) {
+        state.server.stop(&app, &paths).await;
+    }
     run_engine_install(&app, &state, &id).await.map(|_| ())
 }
 
@@ -654,7 +718,8 @@ fn image_file_name(prompt: &str) -> String {
 /// an image (`source`: an image attached to this message; `edit_image`: an image already in this chat)
 /// with the model for editing images. Everything stays on this PC: the image engine is a local program
 /// that opens no network port and is only given files Lychnos chose (model files, the description, and
-/// for an edit a copy of a picture Lychnos stored); it is not sandboxed like the attachment reader.
+/// for an edit a copy of a picture Lychnos stored). Where the graphics driver allows, it runs in the same
+/// kind of Windows sandbox as the attachment reader (see `images::generate`).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn create_image(
@@ -707,6 +772,8 @@ async fn create_image(
         paths::require_tree_owned_by_me(&paths.models().join("images").join(&model.id))
             .map_err(|e| format!("Lychnos won't load this image model: {e:#}. Delete it in Setup and download it again."))?;
     }
+    engine::check_unchanged(&paths, &engine)
+        .map_err(|e| format!("Lychnos won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
     // The picture to change must be an image: one attached now, or one already in this chat.
     if let Some(id) = &source {
         let list = attach::pending(&paths, std::slice::from_ref(id)).map_err(err)?;
@@ -879,7 +946,10 @@ async fn download_model(app: AppHandle, state: State<'_, AppState>, id: String) 
     known_model(&paths, &id)?;
     let task = format!("model:{id}");
     let cancel = state.begin_task(&task)?;
-    let result = models::download(&app, &state.http, &paths, &id, cancel).await;
+    // A model that comes in several files is joined with a tool from the chat engine.
+    let split = models::find(&paths, &id).is_some_and(|m| !m.parts.is_empty() && !models::is_installed(&paths, &id));
+    let tool = if split { Some(join_tool(&state, &paths).inspect_err(|_| state.end_task(&task))?) } else { None };
+    let result = models::download(&app, &state.http, &paths, &id, tool.as_deref(), cancel).await;
     state.end_task(&task);
     download::emit_end(&app, &task, result.as_ref().err().map(|e| format!("{e:#}")));
     result.map_err(err)?;
@@ -1050,6 +1120,8 @@ async fn start_model(app: &AppHandle, state: &AppState, model_id: String) -> Res
         paths::require_tree_owned_by_me(&engine.bin_dir)
             .map_err(|e| format!("Lychnos won't run the AI engine: {e:#}. Remove the engine in Setup and install it again."))?;
     }
+    engine::check_unchanged(&paths, &engine)
+        .map_err(|e| format!("Lychnos won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
     if !models::is_installed(&paths, &model_id) {
         return Err("The selected model is not downloaded yet.".into());
     }
@@ -1364,8 +1436,11 @@ async fn attach_paths(app: &AppHandle, state: &AppState, files: Vec<PathBuf>) ->
     let _ = app.emit("attachments-reading", n);
     let mut out = AttachOutcome::default();
     for f in files {
-        match attach::add_file(&paths, &f).await {
-            Ok(a) => out.added.push(a),
+        match attach::add_file_pages(&paths, &f).await {
+            Ok(a) => {
+                out.errors.extend(a.iter().filter_map(|x| x.note.clone()));
+                out.added.extend(a);
+            }
             Err(e) => out.errors.push(format!("{e:#}")),
         }
     }
@@ -1382,7 +1457,7 @@ async fn pick_attachments(app: AppHandle, state: State<'_, AppState>) -> Res<Att
         .file()
         .add_filter(
             "Documents and images",
-            &["txt", "md", "pdf", "docx", "xlsx", "pptx", "csv", "json", "png", "jpg", "jpeg", "gif", "webp", "bmp", "html", "xml", "log",
+            &["txt", "md", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "csv", "json", "png", "jpg", "jpeg", "gif", "webp", "bmp", "html", "xml", "log",
               "py", "rs", "js", "ts", "java", "c", "cpp", "cs", "go", "sql", "yaml", "yml", "toml"],
         )
         .add_filter("All files", &["*"])
@@ -1396,6 +1471,12 @@ async fn pick_attachments(app: AppHandle, state: State<'_, AppState>) -> Res<Att
 #[tauri::command]
 async fn attach_pasted(state: State<'_, AppState>, name: String, data: String) -> Res<attach::Added> {
     attach::add_pasted(&state.paths()?, &name, &data).await.map_err(err)
+}
+
+/// Chooses which pages of an attached PDF (not sent yet) are sent.
+#[tauri::command]
+fn set_attachment_pages(state: State<AppState>, id: String, pages: String) -> Res<attach::Attachment> {
+    attach::set_pages(&state.paths()?, &id, &pages).map_err(err)
 }
 
 #[tauri::command]
@@ -1751,6 +1832,8 @@ pub fn run() {
             install_engine,
             install_recommended_engine,
             remove_engine,
+            check_engine_updates,
+            update_engine,
             select_engine,
             download_model,
             verify_model,
@@ -1777,6 +1860,7 @@ pub fn run() {
             pick_attachments,
             attach_pasted,
             discard_attachment,
+            set_attachment_pages,
             attachment_thumb,
             open_attachment,
             stop_generation,

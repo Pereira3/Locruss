@@ -20,7 +20,7 @@ Normal pushes are always safe: users only get what you explicitly publish.
 
 ---
 
-## One-time setup (about 5 minutes)
+## One-time setup (done; kept for reference)
 
 1. **Repository address.** `src-tauri/tauri.conf.json` → `plugins.updater.endpoints` points at
    `https://github.com/Pereira3/Lychnos/releases/latest/download/latest.json`. If the repository ever moves or is
@@ -51,18 +51,15 @@ Normal pushes are always safe: users only get what you explicitly publish.
 The version number lives only in `package.json`.
 
 1. Commit your changes.
-2. Run `npm version patch` (0.1.0 → 0.1.1) or `npm version minor` (→ 0.2.0).
-   This updates `package.json`, makes a commit and creates the tag `v0.1.1`.
+2. Run `npm version patch` (0.1.2 → 0.1.3) or `npm version minor` (→ 0.2.0).
+   This updates `package.json`, makes a commit and creates the tag `v0.1.3`.
 3. Run `git push --follow-tags`.
 4. GitHub → **Actions → Release**: the run waits for your approval. Click **Review deployments → Approve**.
-5. Wait ~10–15 minutes, then open GitHub → **Releases**. A draft "Lychnos v0.1.1" is there with the installer.
+5. Wait ~10–15 minutes, then open GitHub → **Releases**. A draft "Lychnos v0.1.3" is there with the installer.
    Check it and click **Publish release**.
 
-**First release:** `package.json` already says `0.1.0`, so after your first push run:
-`git tag v0.1.0` and `git push origin v0.1.0`.
-
 **Re-running a failed release:** GitHub → Actions → Release → **Run workflow**, and in "Use workflow from" pick
-the **tag** (e.g. `v0.1.0`), not `main`: the signing key is only available to version tags.
+the **tag** (e.g. `v0.1.3`), not `main`: the signing key is only available to version tags.
 
 If the build fails, GitHub → Actions → the red run shows the error.
 
@@ -90,6 +87,3 @@ signed build, and why releases are created as drafts you publish yourself.
    in the GitHub secret.
 3. Publish a release. Users on older versions can't verify it, so they download and run the new installer once
    from the Releases page; from then on, in-app updates work again.
-
-**Is it the same as "code signing"?** No. Code signing (a paid certificate) removes Windows' SmartScreen
-warning. This key only protects in-app updates, and it is free.

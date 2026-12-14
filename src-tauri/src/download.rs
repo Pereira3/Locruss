@@ -188,7 +188,7 @@ pub async fn download(
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// Free bytes on the disk that holds `path` (the disk with the longest matching mount point).
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let target = path.to_string_lossy().to_lowercase();
     disks

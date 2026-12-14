@@ -386,7 +386,11 @@ function engineItems(list, rec, inUseId, group) {
     if (e.busy) actions = `<button class="btn small" data-cancel="${task}">Cancel</button>`;
     else if (e.installed) actions = (inUse ? "" : `<button class="btn small" data-use-engine="${b.id}">Use</button>`) + `<button class="btn small danger" data-remove-engine="${b.id}">Remove</button>`;
     else actions = `<button class="btn small" data-install-engine="${b.id}">Install</button>`;
-    const detail = e.installed ? ` · version ${esc(e.installed.version)}${e.installed.devices.length ? " · " + esc(e.installed.devices.join(", ")) : ""}` : "";
+    const up = e.installed && !e.busy ? ui.engineUpdates?.[b.id] : null;
+    const newer = up && up.latest && up.latest !== e.installed.version;
+    if (newer) actions = `<button class="btn small" data-update-engine="${b.id}">Update to ${esc(up.latest)}</button>` + actions;
+    const upNote = !up ? "" : newer ? "" : up.latest ? " · up to date" : " · could not check for a newer version";
+    const detail = e.installed ? ` · version ${esc(e.installed.version)}${upNote}${e.installed.devices.length ? " · " + esc(e.installed.devices.join(", ")) : ""}` : "";
     return `<div class="item"><div class="name">${esc(b.label)} ${badges}</div><div class="actions">${actions}</div>
       <div class="desc">${esc(b.description)}${detail}</div>${e.busy ? `<div class="bar-slot">${progressBar(task)}</div>` : ""}</div>`;
   };
@@ -401,7 +405,11 @@ function engineItems(list, rec, inUseId, group) {
     ? `<details class="more-builds" data-builds="${group}" ${ui.openBuilds.has(group) ? "open" : ""}>
         <summary>${shown.length ? "Other builds" : "All builds"} (${others.length})</summary>${others.map(item).join("")}${advanced}</details>`
     : "";
-  return shown.map(item).join("") + more;
+  // Asked only when the user presses it: it contacts GitHub, where the engines come from.
+  const check = shown.some((e) => e.installed)
+    ? `<button class="link-btn" type="button" data-check-engines="1">${ui.checkingEngines ? "Checking…" : "Check for engine updates"}</button>`
+    : "";
+  return shown.map(item).join("") + check + more;
 }
 
 /// Setup → the image engine (in "AI engines") and the memory warning for image models.
@@ -421,7 +429,11 @@ function renderImageSetup() {
     catch (e) { if (String(e) !== "Cancelled") toast(String(e), true); }
     refresh();
   };
-  $("#image-engines").innerHTML = engineItems(ov.imageEngines, rec, ov.settings.imageEngine, "image");
+  // Known once an image has been made since Lychnos was opened.
+  const boxed = ov.imageSandbox == null ? "" : ov.imageSandbox === "on"
+    ? `<div class="muted small">🔒 The last image was made with the image engine blocked from the network by Windows.</div>`
+    : `<div class="muted small">The image engine ran without Windows' network block on this PC (${esc(ov.imageSandbox)}). It still opens no connection: Lychnos never gives it the options for that.</div>`;
+  $("#image-engines").innerHTML = engineItems(ov.imageEngines, rec, ov.settings.imageEngine, "image") + boxed;
   const smallest = Math.min(...ov.imageModels.map((m) => m.needGb));
   $("#image-memory-note").innerHTML = ov.recommendedImage || !["all", "image"].includes(ui.modelFilter) ? "" : `<div class="rec warn"><div class="text"><b>This PC may not have enough memory to create images.</b>
       <div class="muted small">The smallest image model needs about ${smallest} GB while it works, and this PC has ${ov.hardware.ramGb} GB in total.
@@ -626,6 +638,26 @@ $("#view-setup").addEventListener("click", async (e) => {
       setTimeout(refresh, 300);
       await p.catch((err) => { if (String(err) !== "Cancelled") toast(String(err), true); });
     }
+    if (d.checkEngines && !ui.checkingEngines) {
+      ui.checkingEngines = true;
+      renderSetup();
+      try {
+        const list = await invoke("check_engine_updates");
+        ui.engineUpdates = Object.fromEntries(list.map((u) => [u.id, u]));
+      } catch (err) {
+        toast(String(err), true);
+      }
+      ui.checkingEngines = false;
+      renderSetup();
+      return;
+    }
+    if (d.updateEngine && (await confirmBox("Update this engine to the newest version? If a model is running it is stopped first; start it again afterwards.", "Update"))) {
+      const p = invoke("update_engine", { id: d.updateEngine });
+      setTimeout(refresh, 300);
+      // The offer stays if the update failed or was cancelled.
+      await p.then(() => { if (ui.engineUpdates) delete ui.engineUpdates[d.updateEngine]; }, (err) => { if (String(err) !== "Cancelled") toast(String(err), true); });
+      renderSetup();
+    }
     if (d.useEngine) await call("select_engine", { id: d.useEngine });
     if (d.removeEngine && (await confirmBox("Remove this engine build? You can install it again later.", "Remove")))
       await call("remove_engine", { id: d.removeEngine });
@@ -702,7 +734,7 @@ async function verifyModel(id) {
   setTimeout(refresh, 300);
   let ok;
   try { ok = await p; } catch (err) { if (String(err) !== "Cancelled") toast(String(err), true); return; }
-  if (ok) { toast(`✓ ${name} is intact: it matches the fingerprint published by its source.`); return; }
+  if (ok) { toast(`✓ ${name} is intact: it matches its recorded fingerprint.`); return; }
   await refresh();
   if (await confirmBox(`${name} did not match its published fingerprint: the file was damaged or changed, so it was deleted. Download it again now?`, "Download again"))
     await downloadModel(id, name);
@@ -729,10 +761,12 @@ $("#hf-form").onsubmit = async (e) => {
 function renderHfResults(r) {
   const head = `<div class="hf-head"><b>${esc(r.repo)}</b> · License: <a href="https://huggingface.co/${esc(r.repo)}">${esc(r.license || "see the model page")}</a>
     <div class="muted small">Pick a size. Smaller files are faster and need less memory; larger ones are a bit smarter.
-    ${r.splitFilesSkipped ? ` ${r.splitFilesSkipped} very large files split into parts are not shown (not supported yet).` : ""}
+    ${r.files.some((f) => f.partCount) ? " Sizes marked “in parts” are downloaded as several files and joined into one; while that happens they need about twice their size in free disk space." : ""}
+    ${r.splitFilesSkipped ? ` ${r.splitFilesSkipped} files of split models are not shown (a part is missing or can't be verified).` : ""}
     ${r.mmproj && r.revision ? ` This model can also see images (adds ${r.mmproj.downloadGb} GB).` : ""}</div></div>`;
   const rows = r.files.map((f) => {
     const badges = (f.recommended ? `<span class="badge rec">Recommended</span>` : "")
+      + (f.partCount ? `<span class="badge">In ${f.partCount} parts</span>` : "")
       + (f.addedAs ? `<span class="badge">Already added</span>` : "");
     const action = f.addedAs
       ? `<button class="btn small" disabled>Added</button>`
@@ -1084,7 +1118,7 @@ function attachmentsEl(list, chatId) {
       el.append("📄 ");
       const n = document.createElement("span");
       n.className = "att-name";
-      n.textContent = a.name;
+      n.textContent = a.selected ? `${a.name} (pages ${a.selected})` : a.name;
       const i = document.createElement("span");
       i.className = "att-info";
       i.textContent = attInfo(a);
@@ -1154,7 +1188,9 @@ function renderPending() {
     x.textContent = "✕";
     x.title = "Remove";
     x.onclick = () => { ui.pending = ui.pending.filter((p) => p.id !== a.id); invoke("discard_attachment", { id: a.id }).catch(() => {}); renderPending(); };
-    el.append(n, i, x);
+    el.append(n, i);
+    if (a.pages > 1) el.append(pagesChooser(a));
+    el.append(x);
     return el;
   }), ...placeholders);
   const images = ui.pending.some((a) => a.kind === "image");
@@ -1165,6 +1201,53 @@ function renderPending() {
   if (blind && set !== ui.blindTold)
     hint("The current model can't see images. In Setup, under “Models for each task”, choose one for “Reading images”.", true);
   ui.blindTold = set;
+}
+
+// For a PDF with several pages: a button showing the pages that will be sent; clicking it lets the
+// user type which ones ("1-5, 8"; empty = all).
+function pagesChooser(a) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "att-pages";
+  b.textContent = a.selected ? `Pages ${a.selected} of ${a.pages}` : `All ${a.pages} pages`;
+  b.title = "Choose which pages to send";
+  b.onclick = () => {
+    const box = document.createElement("input");
+    box.type = "text";
+    box.className = "att-pages-input";
+    box.value = a.selected || "";
+    box.placeholder = `1-${a.pages}`;
+    box.maxLength = 200;
+    box.setAttribute("aria-label", `Pages of ${a.name} to send, for example 1-5, 8. Empty for all.`);
+    let done = false;
+    const apply = async (save, byKey) => {
+      if (done) return;
+      done = true;
+      if (save && box.value.trim() !== (a.selected || "")) {
+        try {
+          const saving = invoke("set_attachment_pages", { id: a.id, pages: box.value.trim() });
+          ui.pagesSaving = saving.then(() => true, () => false);
+          const updated = await saving;
+          const p = ui.pending.find((p) => p.id === a.id);
+          if (p) Object.assign(p, { chars: updated.chars, selected: updated.selected || "", pages: updated.pages || 0 });
+          clearHint(); // an earlier "not a page" message no longer applies
+        } catch (e) {
+          hint(String(e), true);
+        }
+      }
+      renderPending();
+      if (byKey) $("#input").focus(); // back to the message; not when the user clicked somewhere else
+    };
+    box.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); apply(true, true); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); apply(false, true); }
+    };
+    box.onblur = () => apply(true, false);
+    b.replaceWith(box);
+    box.focus();
+    box.select();
+  };
+  return b;
 }
 
 function addAttachments(outcome) {
@@ -1361,6 +1444,12 @@ $("#composer").onsubmit = async (e) => {
   e.preventDefault();
   if (ui.generating) { invoke("stop_generation"); return; }
   if (ui.asking) return; // the switch question is open
+  // A page choice being saved is part of what is sent; if it was refused, nothing is sent.
+  if (ui.pagesSaving) {
+    const saved = await ui.pagesSaving;
+    ui.pagesSaving = null;
+    if (!saved || ui.generating || ui.asking) return;
+  }
   const text = input.value.trim();
   const files = [...ui.pending];
   if (ui.reading) { hint("Wait a moment: an attached file is still being read."); return; }

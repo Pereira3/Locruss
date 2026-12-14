@@ -487,6 +487,7 @@ pub async fn read_page(url: &str) -> Result<(String, String)> {
     // Only what a person would see reaches the model (no hidden elements or invisible characters).
     // Parsing runs on a background thread, so a heavy page never stalls the app.
     let is_html = ctype.contains("html") || body.trim_start().starts_with('<');
+    let scripted = is_html && body.to_ascii_lowercase().contains("<script");
     // A hard limit too: whatever a page contains, the chat never waits more than 10 seconds for it.
     let work = tokio::task::spawn_blocking(move || {
         if is_html {
@@ -499,10 +500,19 @@ pub async fn read_page(url: &str) -> Result<(String, String)> {
         .await
         .map_err(|_| anyhow!("this page is too complex to read"))?
         .context("could not process the page")?;
+    if needs_javascript(scripted, &text) {
+        bail!("this page builds its content with JavaScript, which Lychnos does not run, so almost none of its text could be read. Use another result");
+    }
     if text.chars().count() > MAX_PAGE_CHARS {
         text = text.chars().take(MAX_PAGE_CHARS).collect::<String>() + "\n[… page truncated]";
     }
     Ok((title, text))
+}
+
+/// A page that came back nearly empty although it carries scripts: its content is built in the
+/// browser. Lychnos never runs a site's code, so this is said plainly and the search can move on.
+fn needs_javascript(scripted: bool, text: &str) -> bool {
+    scripted && text.split_whitespace().map(|w| w.chars().count()).sum::<usize>() < 200
 }
 
 fn clean_inline(s: &str) -> String {
@@ -556,6 +566,17 @@ pub fn results_for_model(results: &[SearchResult]) -> String {
 /// Search results as the model receives them: fenced and labelled as untrusted.
 pub fn results_for_model_fenced(query: &str, results: &[SearchResult]) -> String {
     crate::untrusted::fence("search results", &format!("a web search for \"{query}\""), &results_for_model(results))
+}
+
+#[cfg(test)]
+mod javascript_tests {
+    #[test]
+    fn nearly_empty_scripted_pages_are_named() {
+        assert!(super::needs_javascript(true, "Loading…"));
+        assert!(super::needs_javascript(true, "You need to enable JavaScript to run this app."));
+        assert!(!super::needs_javascript(false, "Short page."));
+        assert!(!super::needs_javascript(true, &"word ".repeat(100)));
+    }
 }
 
 #[cfg(test)]
