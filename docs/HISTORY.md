@@ -251,6 +251,10 @@ because it records the design and security decisions behind each feature. Newest
     keyless health check when it does not come from a web page, so a page in a browser cannot talk to an
     engine that a model file has taken over. (4) After a refused start Setup no longer says the engine was
     started without the block.
+  - **Check of those fixes (2026-12-14):** three of the four confirmed closed. Tightened: the keyless health
+    check is passed on only when addressed to `127.0.0.1:<port>` itself, because a browser does not mark a
+    request as its own when the page uses a name that merely points to this PC; and the note that an engine
+    has run in the sandbox is written when it is started there, before the model is read, not when it is ready.
 - **Documentation pass (2026-12-14):** README, ROADMAP, RELEASING, the notices and the Guide were checked line
   by line against the code and brought up to date.
 

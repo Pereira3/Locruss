@@ -220,12 +220,13 @@ fn relay(listener: std::net::TcpListener, sock: PathBuf, key: String, stop: Arc<
     if listener.set_nonblocking(true).is_err() {
         return;
     }
+    let Ok(port) = listener.local_addr().map(|a| a.port()) else { return };
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((client, _)) => {
                 let (sock, key) = (sock.clone(), key.clone());
                 std::thread::spawn(move || {
-                    let _ = pass_on(client, &sock, &key);
+                    let _ = pass_on(client, &sock, &key, port);
                 });
             }
             Err(_) => std::thread::sleep(Duration::from_millis(15)),
@@ -235,19 +236,23 @@ fn relay(listener: std::net::TcpListener, sock: PathBuf, key: String, stop: Arc<
 
 #[cfg(windows)]
 /// Whether the first request of a connection may be passed on to the sandboxed engine: it carries
-/// the key, or it is the health check (which Lychnos sends without the key) and does not come from
-/// a web page. So a page in a browser can never talk to an engine that a model file has taken over.
-fn may_pass(head: &str, key: &str) -> bool {
+/// the key, or it is the health check (which Lychnos sends without the key), addressed to
+/// 127.0.0.1 itself, and does not come from a web page. So a page in a browser can never talk to an engine that a model file has taken over.
+fn may_pass(head: &str, key: &str, port: u16) -> bool {
     let mut lines = head.split("\r\n");
     let first = lines.next().unwrap_or("");
     let headers: Vec<(String, &str)> = lines.filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim())).collect();
     let has_key = headers.iter().any(|(n, v)| n == "authorization" && v.strip_prefix("Bearer ").is_some_and(|k| !key.is_empty() && k == key));
     let from_page = headers.iter().any(|(n, _)| n == "origin" || n == "referer" || n.starts_with("sec-fetch-"));
-    has_key || (!from_page && (first == "GET /health HTTP/1.1" || first == "GET /health HTTP/1.0"))
+    // Asked for by this PC's own address, not by a name that merely points to it (a browser adds the
+    // headers above only for the former).
+    let hosts: Vec<&str> = headers.iter().filter(|(n, _)| n == "host").map(|(_, v)| *v).collect();
+    let by_address = hosts.len() == 1 && hosts[0] == format!("127.0.0.1:{port}");
+    has_key || (!from_page && by_address && (first == "GET /health HTTP/1.1" || first == "GET /health HTTP/1.0"))
 }
 
 #[cfg(windows)]
-fn pass_on(mut client: std::net::TcpStream, sock: &Path, key: &str) -> std::io::Result<()> {
+fn pass_on(mut client: std::net::TcpStream, sock: &Path, key: &str, port: u16) -> std::io::Result<()> {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpStream};
     client.set_nonblocking(false)?;
@@ -269,7 +274,7 @@ fn pass_on(mut client: std::net::TcpStream, sock: &Path, key: &str) -> std::io::
             return Ok(());
         }
     };
-    if !may_pass(&String::from_utf8_lossy(&head[..end]), key) {
+    if !may_pass(&String::from_utf8_lossy(&head[..end]), key, port) {
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return Ok(());
     }
@@ -402,7 +407,9 @@ impl Server {
         // No memory cap of its own (the check before loading decides what fits), as before.
         let mut running = crate::sandbox::start(&a.engine.server_exe(), &refs, &a.engine.bin_dir, &readable, dir, 1usize << 44, |name| !is_engine_setting(name), &[("LLAMA_API_KEY", key)])
             .map_err(|e| format!("{e:#}"))?;
+        // From here on a model file is read inside the sandbox: this engine is never run outside it again.
         self.sandboxed_once.store(true, Ordering::SeqCst);
+        crate::engine::note_sandbox_proven(paths, &a.engine.id);
         for mut from in [running.stdout.take(), running.stderr.take()].into_iter().flatten() {
             if let Ok(mut to) = log.try_clone() {
                 std::thread::spawn(move || {
@@ -676,10 +683,6 @@ impl Server {
         if let Some(n) = &a.note {
             msg.push_str(&format!(" ({n})"));
         }
-        // It loaded and answered in the sandbox: from now on this engine is never run outside it.
-        if matches!(self.last_sandbox(), Some(Ok(()))) {
-            crate::engine::note_sandbox_proven(paths, &a.engine.id);
-        }
         self.set_for_run(app, run, Phase::Ready, msg, a);
         Ok(())
     }
@@ -885,14 +888,20 @@ mod port_tests {
         assert_eq!(super::socket_folder(&[wide.clone(), short.clone()]), Some(short));
         assert_eq!(super::socket_folder(&[long, wide]), None);
         // What the relay passes on to a sandboxed engine.
-        let ok = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nauthorization: Bearer abc\r\nContent-Length: 2";
-        assert!(super::may_pass(ok, "abc"));
-        assert!(!super::may_pass(ok, "abd") && !super::may_pass(ok, ""));
-        assert!(!super::may_pass("POST /v1/chat/completions HTTP/1.1\r\nHost: x", "abc"));
-        assert!(super::may_pass("GET /health HTTP/1.1\r\nHost: 127.0.0.1:5", "abc"));
-        assert!(!super::may_pass("GET /health HTTP/1.1\r\nHost: x\r\nOrigin: https://example.com", "abc"));
-        assert!(!super::may_pass("GET /health HTTP/1.1\r\nSec-Fetch-Mode: no-cors", "abc"));
-        assert!(!super::may_pass("GET /healthz HTTP/1.1\r\nHost: x", "abc") && !super::may_pass("GET / HTTP/1.1", "abc"));
+        let ok = "POST /v1/chat/completions HTTP/1.1\r\nHost: evil.example\r\nauthorization: Bearer abc\r\nContent-Length: 2";
+        assert!(super::may_pass(ok, "abc", 5));
+        assert!(!super::may_pass(ok, "abd", 5) && !super::may_pass(ok, "", 5));
+        assert!(!super::may_pass("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:5", "abc", 5));
+        assert!(super::may_pass("GET /health HTTP/1.1\r\nhost: 127.0.0.1:5\r\naccept: */*", "abc", 5));
+        // Not by a name that points to this PC, another port, no host, or two of them.
+        assert!(!super::may_pass("GET /health HTTP/1.1\r\nHost: data.evil.example:5", "abc", 5));
+        assert!(!super::may_pass("GET /health HTTP/1.1\r\nHost: localhost:5", "abc", 5));
+        assert!(!super::may_pass("GET /health HTTP/1.1\r\nHost: 127.0.0.1:6", "abc", 5));
+        assert!(!super::may_pass("GET /health HTTP/1.1", "abc", 5));
+        assert!(!super::may_pass("GET /health HTTP/1.1\r\nHost: 127.0.0.1:5\r\nHost: evil.example", "abc", 5));
+        assert!(!super::may_pass("GET /health HTTP/1.1\r\nHost: 127.0.0.1:5\r\nOrigin: https://example.com", "abc", 5));
+        assert!(!super::may_pass("GET /health HTTP/1.1\r\nHost: 127.0.0.1:5\r\nSec-Fetch-Mode: no-cors", "abc", 5));
+        assert!(!super::may_pass("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:5", "abc", 5) && !super::may_pass("GET / HTTP/1.1\r\nHost: 127.0.0.1:5", "abc", 5));
         assert!(super::port_is_ours(port, std::process::id()));
         assert!(!super::port_is_ours(port, std::process::id() + 1));
         drop(l);
