@@ -1,7 +1,7 @@
 {
   "name": "locruss",
   "private": true,
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Locruss: a private AI assistant that runs entirely on your PC",
   "license": "MIT",
   "scripts": {
