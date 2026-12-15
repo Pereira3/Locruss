@@ -26,8 +26,8 @@ See also **Known limitations** at the end.
 - Context: a quantized KV cache option (`--cache-type-k q8_0`) to halve its memory; warn during a chat when the conversation
   approaches the context limit.
 - Load mode: llama.cpp's `--load-mode dio` loaded fastest in the 2026-12-06 measurements; make it the default once
-  Lychnos detects the engine version (older builds don't have the flag).
-- Model roles: only one text model is loaded at a time (Lychnos asks before an optional switch, and the chat model
+  Locruss detects the engine version (older builds don't have the flag).
+- Model roles: only one text model is loaded at a time (Locruss asks before an optional switch, and the chat model
   stays loaded during image creation when both fit). Option: keep two text models loaded when memory clearly allows.
 
 ### Attachments
@@ -53,10 +53,10 @@ See also **Known limitations** at the end.
 
 ### Web search
 - DuckDuckGo's no-key page has unpublished limits (many searches in a few minutes trigger a temporary block).
-  Lychnos now spaces its searches and leaves DuckDuckGo alone for five minutes after a block;
+  Locruss now spaces its searches and leaves DuckDuckGo alone for five minutes after a block;
   Brave Search and SearXNG are the alternatives. Consider bundling an easy SearXNG option; a second no-key provider
   (e.g. Mojeek) only if its terms allow this use. **No automatic fallback** between providers (decided 2026-12-06).
-- Pages that build their content with JavaScript can't be read: Lychnos never runs a site's code. The AI is
+- Pages that build their content with JavaScript can't be read: Locruss never runs a site's code. The AI is
   told so and uses another result. Kept as a limit by decision (running site code would let it make its own
   connections).
 - Past turns' web results are not resent to the model in later messages (only the final answers are), to save
@@ -66,7 +66,7 @@ See also **Known limitations** at the end.
 - **Keeping the image model loaded (`sd-server`) is a security decision, not just speed.** Unlike `sd-cli`
   (which opens no port), the server listens on a local port, has a built-in web page, writes previews to an
   output folder and has download options. It can be given a key file and `127.0.0.1` only, and the chat engine now
-  shows the way: in the sandbox, listening on a socket file that Lychnos passes requests on to (if `sd-server`
+  shows the way: in the sandbox, listening on a socket file that Locruss passes requests on to (if `sd-server`
   supports one). It still needs its own review.
 - **Residual risks** (documented, no simple fix): engine downloads trust llama.cpp's and stable-diffusion.cpp's
   GitHub releases (the fingerprint comes from the same place); a malicious model file is the strongest remaining
@@ -85,14 +85,14 @@ See also **Known limitations** at the end.
 - Windows may keep showing an old icon for pinned/desktop shortcuts after an update (icon cache).
 
 ## 4. Coding coworker (agent mode for a project folder)
-- **Goal:** Lychnos helps develop code in a folder the user chooses as the project's repository.
+- **Goal:** Locruss helps develop code in a folder the user chooses as the project's repository.
 - **Step 1, built (not yet released): reading a project.** In a coding chat (`</> Code`), *Add project folder*
   links one folder to the chat; the AI can list, read and search its files, and nothing else. Details in
   [docs/HISTORY.md](docs/HISTORY.md).
 - **Step 2, next: changes the user approves (design agreed 2026-12-15).**
   - The AI proposes a change; the chat shows it as a **change card** (file name, removed lines in red, added
     lines in green) with **Apply** and **Reject**. Nothing is written before Apply.
-  - **Undo** on every applied change, and **Undo all** for what one answer changed: before writing, Lychnos keeps
+  - **Undo** on every applied change, and **Undo all** for what one answer changed: before writing, Locruss keeps
     a copy of the original file in its own data folder, so undo works without Git.
   - A short summary at the end of an answer ("Changed 3 files, created 1").
   - **Automatic approval** is a switch per chat, off by default and off again in every new chat. It covers file
@@ -101,7 +101,7 @@ See also **Known limitations** at the end.
     that usually hold passwords or keys.
 - **Step 3, later: running commands** (tests, builds, Git). Each command is confirmed by the user and is never
   covered by automatic approval. It runs in the Windows sandbox where that works (no network, the project
-  folder only, memory and time limits, ended with Lychnos).
+  folder only, memory and time limits, ended with Locruss).
 - **Limits that stay:** no web in a project chat; file contents and names are untrusted text for the model
   (fenced like web pages and attachments); a project folder needs a coding model.
 - **Known limits of step 1:**
@@ -115,7 +115,7 @@ See also **Known limitations** at the end.
   every change.
 
 ## 5. MCP tools (phase 4b) — planned, low priority
-- **What:** connect Lychnos to local tools and other apps through MCP servers (small separate programs that offer
+- **What:** connect Locruss to local tools and other apps through MCP servers (small separate programs that offer
   the AI "tools": files in a folder, Git, notes, calendars, databases…), instead of building every ability in.
 - **When (decided 2026-12-09, replacing "on hold" of 2026-12-06):** not a priority. After the coding coworker and
   the items above, and **shortly before the work on other platforms** (section 6), never after it.
@@ -123,26 +123,26 @@ See also **Known limitations** at the end.
   - Nothing is connected by default. Each server is added by the user, who sees what program will run and what it
     may reach (which folder, which account).
   - Least privilege per server: only the folders and tools the user allowed; a sandbox where Windows allows it
-    (as for the attachment reader); no access to Lychnos's own data folder.
+    (as for the attachment reader); no access to Locruss's own data folder.
   - Approval before anything that changes data or leaves the PC (write, delete, send), shown in plain words; reading
     can be allowed per server.
   - Clear privacy labelling: a server that goes online is marked as such, and the "everything stays on this PC"
     statement says exactly what a connected server changes.
   - What a tool returns is untrusted text, treated like a web page (the prompt-injection defences in
     `untrusted.rs`): it can't give the AI instructions or trigger other tools on its own.
-  - No server is downloaded or updated by Lychnos without the user asking; pinned versions.
+  - No server is downloaded or updated by Locruss without the user asking; pinned versions.
   - An independent security review before release.
 - Builds on the coding coworker's permission and approval screens and on the web-search tool loop (`chats.rs`).
 - Caveat: local models choose tools and arguments less reliably than large cloud models; few tools at a time.
 
 ## 6. Other platforms — lowest priority
 
-Lychnos is Windows-only today. Tauri (the app framework) supports Linux, macOS, Android and iOS, so the interface
+Locruss is Windows-only today. Tauri (the app framework) supports Linux, macOS, Android and iOS, so the interface
 and most of the Rust code carry over; the work is in the Windows-specific parts:
 
 | Windows part | What it does | Needs a replacement on other systems |
 |---|---|---|
-| Job objects | Ends the engines with Lychnos; memory caps for the image engine and the file reader | Linux: process groups + cgroups / `prlimit`; macOS: process groups + resource limits |
+| Job objects | Ends the engines with Locruss; memory caps for the image engine and the file reader | Linux: process groups + cgroups / `prlimit`; macOS: process groups + resource limits |
 | AppContainer sandbox (`sandbox.rs`) | Reads attached files, and runs the image engine, with no network and no access to the user's files | Linux: Landlock / seccomp or bubblewrap; macOS: App Sandbox |
 | DXGI (`hardware.rs`) | Detects GPUs and their memory | Linux: Vulkan / sysfs; macOS: Metal |
 | ACLs (`paths.rs`) | Locks a data folder outside the profile to the user | `chmod 700` and ownership checks |
@@ -161,7 +161,7 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
   (as on phones) may be simpler.
 
 ### Phones (Android first, then iPhone) — researched 2026-12-06
-- **Wanted:** the maintainer wants to run Lychnos on an Android phone.
+- **Wanted:** the maintainer wants to run Locruss on an Android phone.
 - **Text (chat):** phones run small models well: **1–4B** parameters at 4-bit (e.g. Qwen3 1.7B/4B, Gemma 3 4B),
   roughly 10–25 tokens/second on a recent high-end phone (Snapdragon 8 Gen 3 / Elite, Apple A17 Pro / A18), slower
   on mid-range. **7–8B** models fit only on phones with 12–16 GB of RAM, and are slow; the PC models (Qwen3 30B,
@@ -182,14 +182,14 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
   - iPhone apps can only be distributed through Apple's App Store; Android can start with an APK on GitHub.
 - **Suggested order:** Android text chat with small models → reading images → iPhone → image creation as an option
   for high-end phones.
-- The figures above are estimates from published tests, not measured with Lychnos.
+- The figures above are estimates from published tests, not measured with Locruss.
 
 ---
 
 ## Known limitations
 
 ### Summarising YouTube (and other) videos — not supported
-- Lychnos cannot summarise videos. It reads web **pages** as text; a video page contains almost no text about
+- Locruss cannot summarise videos. It reads web **pages** as text; a video page contains almost no text about
   the video itself.
 - The two technical ways to do it were considered and **rejected** (2026-12-06):
   - **Captions/transcripts**: often missing, auto-generated and inaccurate, and fetched through unofficial YouTube

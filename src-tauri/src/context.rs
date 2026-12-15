@@ -297,7 +297,7 @@ mod real {
     #[test]
     #[ignore]
     fn real_estimates() {
-        let p = dirs::data_local_dir().unwrap().join("LychnosData/models/qwen3-30b-a3b.gguf");
+        let p = dirs::data_local_dir().unwrap().join("LocrussData/models/qwen3-30b-a3b.gguf");
         let t = std::time::Instant::now();
         let info = crate::gguf::read(&p).unwrap();
         println!("read header in {:?}: arch={} layers={} train_ctx={} kv_heads={} k/v={}/{} swa={:?}",

@@ -36,7 +36,7 @@ pub struct Build {
     /// GitHub repository the releases come from.
     #[serde(skip)]
     repo: &'static str,
-    /// The program Lychnos runs.
+    /// The program Locruss runs.
     #[serde(skip)]
     exe: &'static str,
     #[serde(skip)]
@@ -209,7 +209,7 @@ pub struct Installed {
     /// Devices the engine reported, e.g. "Vulkan0: Intel(R) Arc(TM) ... (16384 MiB)".
     pub devices: Vec<String>,
     /// Every file of the engine as it was installed (empty for engines installed before this
-    /// existed): checked again before the engine is first run each time Lychnos is open.
+    /// existed): checked again before the engine is first run each time Locruss is open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileMark>,
 }
@@ -289,7 +289,7 @@ fn unchanged(dir: &Path, files: &[FileMark]) -> Result<()> {
 }
 
 /// Before an engine is run: its files must be as they were installed. Checked once for each engine
-/// while Lychnos is open (it reads every file, which takes a moment for the larger engines).
+/// while Locruss is open (it reads every file, which takes a moment for the larger engines).
 pub fn check_unchanged(paths: &Paths, info: &Installed) -> Result<()> {
     static CHECKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     if info.files.is_empty() {
@@ -304,7 +304,7 @@ pub fn check_unchanged(paths: &Paths, info: &Installed) -> Result<()> {
             Ok(())
         };
         let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-        // Once while Lychnos is open, like the check below (if the record could not be written).
+        // Once while Locruss is open, like the check below (if the record could not be written).
         let key = format!("{}|{}|unrecorded", dir.display(), info.installed_at);
         if CHECKED.lock().is_ok_and(|c| c.contains(&key)) {
             return Ok(());
@@ -509,7 +509,7 @@ fn old_dir(paths: &Paths, id: &str) -> PathBuf {
     paths.engines().join(format!("{id}.old"))
 }
 
-/// At start: an engine that was moved aside for an update that never finished (Lychnos closed or
+/// At start: an engine that was moved aside for an update that never finished (Locruss closed or
 /// crashed in between) is put back; one whose update did finish is removed.
 pub fn recover(paths: &Paths) {
     for build in BUILDS {
@@ -676,7 +676,7 @@ mod file_tests {
 
     #[test]
     fn changed_engine_files_are_noticed() {
-        let dir = std::env::temp_dir().join(format!("lychnos-engine-files-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("locruss-engine-files-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::write(dir.join("bin/llama-server.exe"), b"program").unwrap();

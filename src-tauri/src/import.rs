@@ -1,12 +1,12 @@
 //! Adding a text model from a `.gguf` file that is already on this PC.
 //!
-//! The file is chosen in a Windows dialog shown by Lychnos (the page never names a path) and is
+//! The file is chosen in a Windows dialog shown by Locruss (the page never names a path) and is
 //! **copied** into the data folder, so it gets the same protections as a downloaded model and the
 //! original is left alone. Nothing here goes online.
 //!
 //! Very large models come split into several files (`name-00001-of-00003.gguf`). Those are joined
 //! into one file with `llama-gguf-split`, a tool that ships with the chat engine, so the rest of
-//! Lychnos keeps dealing with one file per model.
+//! Locruss keeps dealing with one file per model.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,7 +104,7 @@ pub fn picked(src: &Path) -> Result<Picked> {
     Ok(Picked { id: id_for(&name), name, parts, bytes })
 }
 
-/// Removes copies left unfinished by an import that was cut short (Lychnos closed or crashed
+/// Removes copies left unfinished by an import that was cut short (Locruss closed or crashed
 /// meanwhile). Only imports: an unfinished *download* is kept, because it resumes.
 pub fn clear_unfinished(models_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(models_dir) else { return };
@@ -168,7 +168,7 @@ fn join_failure(said: &str) -> &'static str {
 
 /// Joins a split model with the engine's tool, **in the sandbox**: the tool reads the parts with
 /// llama.cpp's own reader, and a model file is never read by engine code outside the sandbox. The
-/// parts must be in a folder of Lychnos's own (the sandbox is given that folder to read); the tool
+/// parts must be in a folder of Locruss's own (the sandbox is given that folder to read); the tool
 /// can write only to a work folder beside the result. Without the sandbox there is no join.
 pub async fn join(app: &AppHandle, tool: &Path, first: &Path, dest: &Path, total: u64, task: &str, cancel: Arc<AtomicBool>) -> Result<()> {
     let bin = tool.parent().context("the engine's folder is missing")?.to_path_buf();
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn a_split_model_needs_all_its_parts_and_only_real_files() {
-        let dir = std::env::temp_dir().join(format!("lychnos-import-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("locruss-import-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let part = |i: u32| dir.join(format!("big-{i:05}-of-00003.gguf"));

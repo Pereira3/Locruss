@@ -29,6 +29,8 @@ pub struct Settings {
     pub auto_start: bool,
     /// Let the model search the web and read pages. Off by default for privacy.
     pub web_search: bool,
+    /// This install was carried over from the app's earlier name (Lychnos): Settings then offers the way back.
+    pub from_lychnos: bool,
     /// "duckduckgo" (no account), "brave" (API key) or "searxng" (own server).
     pub search_provider: String,
     pub brave_api_key: String,
@@ -36,6 +38,8 @@ pub struct Settings {
     /// Check GitHub for a new version when the app starts. Off by default: the app only goes
     /// online when the user asks it to.
     pub check_updates: bool,
+    /// "gray" (the default), "dark" or "light".
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -51,10 +55,12 @@ impl Default for Settings {
             ctx_size: 0,
             auto_start: true,
             web_search: false,
+            from_lychnos: false,
             search_provider: "duckduckgo".into(),
             brave_api_key: String::new(),
             searxng_url: String::new(),
             check_updates: false,
+            theme: "gray".into(),
         }
     }
 }

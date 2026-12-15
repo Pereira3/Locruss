@@ -4,7 +4,7 @@
 #     npm version patch          # 0.1.0 -> 0.1.1   (or: npm version minor -> 0.2.0)
 #     git push --follow-tags     # pushes the commit and the new tag v0.1.1
 # This workflow then builds, signs and uploads a DRAFT release. Check it on GitHub
-# (repository → Releases), then click "Publish". Lychnos users get it through Settings → Updates.
+# (repository → Releases), then click "Publish". Locruss users get it through Settings → Updates.
 #
 # To re-run a failed release: GitHub → Actions → Release → "Run workflow" from the TAG (not main):
 # the signing key is only available to version tags (release environment rule).
@@ -14,7 +14,7 @@
 # One-time setup (GitHub → repository → Settings → Environments → New environment "release"):
 #   - Required reviewers: yourself (each release then waits for your approval before signing).
 #   - Environment secrets:
-#   TAURI_SIGNING_PRIVATE_KEY           contents of %USERPROFILE%\.lychnos\updater.key
+#   TAURI_SIGNING_PRIVATE_KEY           contents of %USERPROFILE%\.locruss\updater.key
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  leave empty unless the key has a password
 
 name: Release
@@ -63,7 +63,7 @@ jobs:
         with:
           # __VERSION__ is replaced with the app version (from package.json).
           tagName: v__VERSION__
-          releaseName: "Lychnos v__VERSION__"
+          releaseName: "Locruss v__VERSION__"
           releaseBody: "Download and run the `_x64-setup.exe` file below to install. Existing users can update from Settings → Updates."
           releaseDraft: true
           prerelease: false

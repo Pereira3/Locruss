@@ -7,7 +7,7 @@
 //!   (where it also writes the result);
 //! - low integrity, so it can't change anything belonging to normal programs.
 //!
-//! On top of that it runs in a Windows job: limited memory, no other programs, ended if Lychnos ends.
+//! On top of that it runs in a Windows job: limited memory, no other programs, ended if Locruss ends.
 //! The process is created suspended and only resumed once all of this is in place.
 //!
 //! If the sandbox can't be set up, nothing runs (the caller refuses the file).
@@ -34,7 +34,7 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::FileSystem::{FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE};
 
 /// What a sandboxed program may do in its work folder: read, write, run and delete, but not change
-/// who may use the folder or who owns it (so Lychnos can always remove it afterwards).
+/// who may use the folder or who owns it (so Locruss can always remove it afterwards).
 const WORK_RIGHTS: u32 = FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0 | FILE_GENERIC_EXECUTE.0 | FILE_DELETE_CHILD.0 | 0x0001_0000; // + DELETE
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -48,7 +48,7 @@ use windows::Win32::System::Threading::{
 };
 
 /// The sandbox's name (a per-user Windows profile; removed with `remove_profile`).
-const NAME: &str = "Lychnos.FileReader";
+const NAME: &str = "Locruss.FileReader";
 
 /// How a sandboxed run ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -82,8 +82,8 @@ fn new_container() -> Result<Container> {
     getrandom::fill(&mut r).map_err(|e| anyhow!("{e}"))?;
     let suffix: String = r.iter().map(|b| format!("{b:02x}")).collect();
     let name = wide(OsStr::new(&format!("{NAME}.{suffix}")));
-    let display = wide(OsStr::new("Lychnos file reader"));
-    let about = wide(OsStr::new("Reads one file attached in Lychnos, with no network and no access to your files"));
+    let display = wide(OsStr::new("Locruss file reader"));
+    let about = wide(OsStr::new("Reads one file attached in Locruss, with no network and no access to your files"));
     unsafe {
         let sid = match CreateAppContainerProfile(PCWSTR(name.as_ptr()), PCWSTR(display.as_ptr()), PCWSTR(about.as_ptr()), None) {
             Ok(sid) => sid,
@@ -95,7 +95,7 @@ fn new_container() -> Result<Container> {
     }
 }
 
-/// Removes the sandbox profile an earlier version created (used when Lychnos's data is removed).
+/// Removes the sandbox profile an earlier version created (used when Locruss's data is removed).
 pub fn remove_profile() {
     let name = wide(OsStr::new(NAME));
     unsafe {
@@ -103,9 +103,30 @@ pub fn remove_profile() {
     }
 }
 
+/// The sandbox profiles of the app's earlier name (Lychnos): its file reader's, and any left by a run
+/// that crashed. Used once an install has been carried over.
+pub fn remove_old_profiles() {
+    const OLD: &str = "lychnos.filereader";
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let Ok(entries) = std::fs::read_dir(Path::new(&local).join("Packages")) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        // Exactly the old file reader's profile, or one of its per-run ones ("….<16 hex digits>").
+        let ours = name.to_lowercase().strip_prefix(OLD).is_some_and(|rest| {
+            rest.is_empty() || rest.strip_prefix('.').is_some_and(|hex| hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        });
+        if ours {
+            let wide_name = wide(OsStr::new(&name));
+            unsafe {
+                let _ = DeleteAppContainerProfile(PCWSTR(wide_name.as_ptr()));
+            }
+        }
+    }
+}
+
 /// At start: removes sandbox profiles left by a run that crashed (a profile is normally deleted when
 /// its run ends). Windows keeps a folder per profile, named after it, which is how they are found.
-/// Ones younger than an hour are left: a second Lychnos window may be using them.
+/// Ones younger than an hour are left: a second Locruss window may be using them.
 pub fn remove_leftover_profiles() {
     remove_profiles_older_than(Duration::from_secs(3600), None);
 }
@@ -129,7 +150,7 @@ fn remove_profiles_older_than(age_limit: Duration, only: Option<&str>) {
     }
 }
 
-/// Lets sandboxes read and run Lychnos's own program file (granted to "all application packages",
+/// Lets sandboxes read and run Locruss's own program file (granted to "all application packages",
 /// as Windows does for programs in Program Files), once per app run. A sandbox gets nothing else.
 fn allow_sandboxes_to_run(exe: &Path) -> Result<()> {
     static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -268,7 +289,7 @@ fn allow_sandboxes_to_read(dir: &Path) -> Result<()> {
 }
 
 /// A program running in the sandbox whose output can be read while it runs. It is ended by `kill`,
-/// or when this is dropped (also when Lychnos closes or crashes: the job handle closes with it).
+/// or when this is dropped (also when Locruss closes or crashes: the job handle closes with it).
 pub struct Running {
     // Dropped in this order: the job (which ends the program), then the sandbox's profile.
     process: std::os::windows::io::OwnedHandle,
@@ -324,7 +345,7 @@ impl Running {
 /// - `readable`: folders with nothing private that it may read and run programs from.
 /// - `work_dir`: the only folder it can write to (and read anything private from).
 /// - `memory`: the most memory it may use, in bytes.
-/// - `keep_env`: which of Lychnos's own environment variables it is given.
+/// - `keep_env`: which of Locruss's own environment variables it is given.
 pub fn start(
     exe: &Path,
     args: &[&OsStr],
@@ -356,7 +377,7 @@ pub fn start(
     cmdline.push(0);
     let app = wide(exe.as_os_str());
     let cwd = wide(cwd.as_os_str());
-    // Its environment: Lychnos's own, without what `keep_env` leaves out ("NAME=value\0…\0").
+    // Its environment: Locruss's own, without what `keep_env` leaves out ("NAME=value\0…\0").
     let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> =
         std::env::vars_os().filter(|(k, _)| !k.is_empty() && keep_env(&k.to_string_lossy())).collect();
     vars.retain(|(k, _)| !extra_env.iter().any(|(name, _)| k.to_string_lossy().eq_ignore_ascii_case(name)));
@@ -607,7 +628,7 @@ mod tests {
         unsafe {
             let _ = super::FreeSid(left.sid);
         }
-        std::mem::forget(left); // as if Lychnos had been killed here
+        std::mem::forget(left); // as if Locruss had been killed here
         super::remove_profiles_older_than(std::time::Duration::from_secs(3600), Some(&name));
         assert!(folder.is_dir(), "a fresh profile must be left alone");
         super::remove_profiles_older_than(std::time::Duration::ZERO, Some(&name));
@@ -618,13 +639,13 @@ mod tests {
     /// allowed, and reports how it ended. (Nothing here uses the network.)
     #[test]
     fn started_program_is_read_and_limited() {
-        let work = std::env::temp_dir().join(format!("lychnos-start-test-{}", std::process::id()));
+        let work = std::env::temp_dir().join(format!("locruss-start-test-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
-        std::env::set_var("LYCHNOS_TEST_HIDDEN", "secret");
+        std::env::set_var("LOCRUSS_TEST_HIDDEN", "secret");
         let cmd = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32").join("cmd.exe");
-        let args: Vec<std::ffi::OsString> = vec!["/c".into(), "echo shown-%LYCHNOS_TEST_HIDDEN%-%LYCHNOS_TEST_GIVEN%& exit 7".into()];
+        let args: Vec<std::ffi::OsString> = vec!["/c".into(), "echo shown-%LOCRUSS_TEST_HIDDEN%-%LOCRUSS_TEST_GIVEN%& exit 7".into()];
         let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
-        let mut r = super::start(&cmd, &refs, &work, &[], &work, 256 << 20, |name| name != "LYCHNOS_TEST_HIDDEN", &[("LYCHNOS_TEST_GIVEN", "given")]).unwrap();
+        let mut r = super::start(&cmd, &refs, &work, &[], &work, 256 << 20, |name| name != "LOCRUSS_TEST_HIDDEN", &[("LOCRUSS_TEST_GIVEN", "given")]).unwrap();
         let mut text = String::new();
         std::io::Read::read_to_string(&mut r.stdout.take().unwrap(), &mut text).unwrap();
         let code = loop {

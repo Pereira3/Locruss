@@ -49,9 +49,9 @@ impl Status {
 
 /// The engines (llama.cpp, stable-diffusion.cpp) read many settings from LLAMA_* / GGML_* / SD_*
 /// environment variables (some enable tools, downloads, remote connections or extra keys). Settings
-/// made on this PC for other uses must not silently reconfigure Lychnos's private engines, so none are
+/// made on this PC for other uses must not silently reconfigure Locruss's private engines, so none are
 /// passed on. Neither are Hugging Face tokens or proxy settings: the engines never go online for
-/// Lychnos, so they have no use for them.
+/// Locruss, so they have no use for them.
 pub fn keep_engine_private(cmd: &mut tokio::process::Command) {
     for (k, _) in std::env::vars_os() {
         if is_engine_setting(&k.to_string_lossy()) {
@@ -69,13 +69,13 @@ pub fn is_engine_setting(name: &str) -> bool {
 pub struct Server {
     child: tokio::sync::Mutex<Option<Engine>>,
     port: Mutex<u16>,
-    /// Random key for this engine session: only Lychnos knows it, so other programs on the PC
+    /// Random key for this engine session: only Locruss knows it, so other programs on the PC
     /// (or a web page in the browser) cannot use the local AI.
     key: Mutex<String>,
     status: Mutex<Status>,
-    /// How the engine was last started while Lychnos has been open: in the sandbox, or why not.
+    /// How the engine was last started while Locruss has been open: in the sandbox, or why not.
     boxed: Mutex<Option<std::result::Result<(), String>>>,
-    /// Set once an engine has run in the sandbox since Lychnos was opened. From then on the engine is
+    /// Set once an engine has run in the sandbox since Locruss was opened. From then on the engine is
     /// never started outside it: whatever stops the sandbox from being used could be the doing of a
     /// model file that took the sandboxed engine over.
     sandboxed_once: std::sync::atomic::AtomicBool,
@@ -87,7 +87,7 @@ pub struct Server {
 enum Engine {
     Plain(Child),
     /// In the Windows sandbox, with no network: it listens on a socket file, and `relay` passes
-    /// connections on to it from a port Lychnos itself holds on 127.0.0.1.
+    /// connections on to it from a port Locruss itself holds on 127.0.0.1.
     #[cfg(windows)]
     Boxed { running: crate::sandbox::Running, relay: Arc<std::sync::atomic::AtomicBool>, dir: PathBuf },
 }
@@ -115,7 +115,7 @@ impl Engine {
     }
 
     /// The process that must be the one listening on the engine's port: the engine itself, or
-    /// Lychnos when it passes connections on to a sandboxed engine.
+    /// Locruss when it passes connections on to a sandboxed engine.
     fn port_owner(&self) -> Option<u32> {
         match self {
             Engine::Plain(child) => child.id(),
@@ -177,7 +177,7 @@ fn socket_folder(candidates: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// At start: removes socket folders that earlier runs left behind (in the data folder, and those of
-/// Lychnos windows that are no longer running in the temporary folder). Links are left alone.
+/// Locruss windows that are no longer running in the temporary folder). Links are left alone.
 pub fn clear_run_dirs(paths: &Paths) {
     // (folder, the process number its name starts with)
     let mut found: Vec<(PathBuf, u32)> = Vec::new();
@@ -189,7 +189,8 @@ pub fn clear_run_dirs(paths: &Paths) {
     }
     for entry in fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if let Some(pid) = name.strip_prefix("lychnos-engine-").and_then(pid_of) {
+        // (Also the ones left under the app's earlier name.)
+        if let Some(pid) = name.strip_prefix("locruss-engine-").or_else(|| name.strip_prefix("lychnos-engine-")).and_then(pid_of) {
             found.push((entry.path(), pid));
         }
     }
@@ -206,12 +207,12 @@ pub fn clear_run_dirs(paths: &Paths) {
     }
 }
 
-/// Where sandboxed engines keep their socket file (one subfolder per Lychnos window).
+/// Where sandboxed engines keep their socket file (one subfolder per Locruss window).
 pub fn run_dir(paths: &Paths) -> PathBuf {
     paths.logs().join("engine-run")
 }
 
-/// Passes each connection made to Lychnos's port on 127.0.0.1 on to the sandboxed engine's socket
+/// Passes each connection made to Locruss's port on 127.0.0.1 on to the sandboxed engine's socket
 /// file, until told to stop. Only connections whose first request may pass (see `may_pass`) get
 /// through; nothing is changed on the way, and the engine still asks for the key itself.
 #[cfg(windows)]
@@ -236,7 +237,7 @@ fn relay(listener: std::net::TcpListener, sock: PathBuf, key: String, stop: Arc<
 
 #[cfg(windows)]
 /// Whether the first request of a connection may be passed on to the sandboxed engine: it carries
-/// the key, or it is the health check (which Lychnos sends without the key), addressed to
+/// the key, or it is the health check (which Locruss sends without the key), addressed to
 /// 127.0.0.1 itself, and does not come from a web page. So a page in a browser can never talk to an engine that a model file has taken over.
 fn may_pass(head: &str, key: &str, port: u16) -> bool {
     let mut lines = head.split("\r\n");
@@ -330,23 +331,23 @@ impl Server {
         self.status.lock().unwrap().clone()
     }
 
-    /// For Setup: `None` until the engine has been started since Lychnos was opened; then whether
+    /// For Setup: `None` until the engine has been started since Locruss was opened; then whether
     /// Windows blocked it from the network (`Ok`), or why it could not (`Err`).
     pub fn last_sandbox(&self) -> Option<std::result::Result<(), String>> {
         self.boxed.lock().unwrap().clone()
     }
 
     /// Starts the engine in the Windows sandbox, listening on a socket file, with a port of
-    /// Lychnos's own on 127.0.0.1 that passes connections on to it. The reason is given when the
+    /// Locruss's own on 127.0.0.1 that passes connections on to it. The reason is given when the
     /// sandbox can't be used on this PC (the engine is then started the ordinary way).
     #[cfg(windows)]
     async fn start_boxed(&self, paths: &Paths, a: &StartArgs, args: &[std::ffi::OsString], key: &str, log: &fs::File) -> std::result::Result<(Engine, u16), String> {
-        // A folder of this Lychnos window's own (a second window has its own), emptied for each start:
+        // A folder of this Locruss window's own (a second window has its own), emptied for each start:
         // in the data folder, or in the user's temporary folder when the data folder's path is too long
         // for a socket file's address.
         // A new folder for every start, so nothing an earlier engine left in its own can be in the way.
         // Test builds only: as if the sandbox could not be set up.
-        if cfg!(debug_assertions) && std::env::var_os("LYCHNOS_TEST_SANDBOX_FAILS").is_some() {
+        if cfg!(debug_assertions) && std::env::var_os("LOCRUSS_TEST_SANDBOX_FAILS").is_some() {
             return Err("test".into());
         }
         // A name already there (left by an earlier window with the same process number) is skipped.
@@ -372,9 +373,9 @@ impl Server {
     /// Makes the folder for one start's socket file; an error when it is already there.
     #[cfg(windows)]
     fn new_socket_folder(&self, paths: &Paths, own: &str) -> std::io::Result<PathBuf> {
-        let mut places = vec![run_dir(paths).join(own), std::env::temp_dir().join(format!("lychnos-engine-{own}"))];
+        let mut places = vec![run_dir(paths).join(own), std::env::temp_dir().join(format!("locruss-engine-{own}"))];
         // Test builds only: as if the data folder's path were too long.
-        if cfg!(debug_assertions) && std::env::var_os("LYCHNOS_TEST_SOCKET_TEMP").is_some() {
+        if cfg!(debug_assertions) && std::env::var_os("LOCRUSS_TEST_SOCKET_TEMP").is_some() {
             places.remove(0);
         }
         let dir = socket_folder(&places).ok_or_else(|| {
@@ -555,14 +556,14 @@ impl Server {
         }
 
         // Inside a Windows sandbox with no network whenever the engine works the same in there. It
-        // then listens on a socket file, and Lychnos passes connections on from a port of its own.
+        // then listens on a socket file, and Locruss passes connections on from a port of its own.
         #[cfg(windows)]
         let boxed = self.start_boxed(paths, a, &args, &key, &log).await;
         #[cfg(not(windows))]
         let boxed: std::result::Result<(Engine, u16), String> = Err("not on this system".into());
         {
             use std::io::Write;
-            let _ = writeln!(log, "[Lychnos] network block by Windows (sandbox): {}", match &boxed {
+            let _ = writeln!(log, "[Locruss] network block by Windows (sandbox): {}", match &boxed {
                 Ok(_) => "on".to_string(),
                 Err(why) => format!("off ({why})"),
             });
@@ -572,7 +573,7 @@ impl Server {
             Ok(started) => started,
             Err(why) if self.sandboxed_once.load(Ordering::SeqCst) || crate::engine::sandbox_proven(paths, &a.engine.id) => {
                 *self.boxed.lock().unwrap() = None; // nothing was started
-                bail!("The engine could not be started in the Windows sandbox this time ({why}), and Lychnos does not run it without one after it has worked in it. Try again; if it keeps happening, remove the engine in Setup and install it again.");
+                bail!("The engine could not be started in the Windows sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the engine in Setup and install it again.");
             }
             Err(_) => {
                 let port = free_port()?;
@@ -589,7 +590,7 @@ impl Server {
                 #[cfg(windows)]
                 cmd.creation_flags(0x0800_0000); // no console window
                 let child = cmd.spawn().context("cannot start the engine")?;
-                // Windows ends the engine automatically when Lychnos ends, however it ends (closed,
+                // Windows ends the engine automatically when Locruss ends, however it ends (closed,
                 // crashed or killed), so it can never be left running in the background.
                 #[cfg(windows)]
                 if let Some(h) = child.raw_handle() {
@@ -650,7 +651,7 @@ impl Server {
         let pid = self.child.lock().await.as_ref().and_then(|c| c.port_owner());
         let Some(pid) = pid else { bail!("the engine stopped while loading. {}", log_tail(&log_path)) };
         if !port_is_ours(port, pid) {
-            bail!("another program is answering on the engine's port {port}, so Lychnos did not connect to it. Press Start to try again on a different port.");
+            bail!("another program is answering on the engine's port {port}, so Locruss did not connect to it. Press Start to try again on a different port.");
         }
         if self.run.load(Ordering::SeqCst) != run {
             return Ok(());
@@ -739,7 +740,7 @@ pub fn kill_leftover(paths: &Paths) {
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
     if let Some(p) = sys.process(pid) {
-        // Only Lychnos's own engine (its program lives in our engines folder), never an unrelated
+        // Only Locruss's own engine (its program lives in our engines folder), never an unrelated
         // process that happens to reuse the same process number.
         let engines = paths.engines().to_string_lossy().to_lowercase();
         let ours = p.exe().is_some_and(|exe| exe.to_string_lossy().to_lowercase().starts_with(&engines));
@@ -751,8 +752,8 @@ pub fn kill_leftover(paths: &Paths) {
 }
 
 /// Puts the engine process in a Windows "job" that kills its processes when the job's last
-/// handle closes. Lychnos holds that handle for its whole life and never closes it, so the
-/// handle (and the engine) only goes away when the Lychnos process itself ends.
+/// handle closes. Locruss holds that handle for its whole life and never closes it, so the
+/// handle (and the engine) only goes away when the Locruss process itself ends.
 #[cfg(windows)]
 pub(crate) fn tie_to_app_lifetime(process: std::os::windows::io::RawHandle) -> windows::core::Result<()> {
     use std::sync::OnceLock;
@@ -880,7 +881,7 @@ mod port_tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         // A socket file's folder: the first one short enough, counting bytes, not letters.
-        let short = std::path::PathBuf::from(r"C:\Users\João\AppData\Local\LychnosData\logs\engine-run\1234");
+        let short = std::path::PathBuf::from(r"C:\Users\João\AppData\Local\LocrussData\logs\engine-run\1234");
         let long = std::path::PathBuf::from(format!(r"D:\{}\logs\engine-run\1234", "x".repeat(90)));
         let wide = std::path::PathBuf::from(format!(r"D:\{}\logs\engine-run\1234", "日".repeat(30)));
         assert_eq!(super::socket_folder(&[short.clone(), long.clone()]), Some(short.clone()));

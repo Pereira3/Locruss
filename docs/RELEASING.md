@@ -1,4 +1,4 @@
-# Releasing Lychnos (maintainer guide)
+# Releasing Locruss (maintainer guide)
 
 Plain steps for publishing new versions, so users get them through **Settings → Updates**.
 
@@ -12,7 +12,7 @@ You push a version tag    →  GitHub builds the installer in the cloud, signs i
 
 You click "Publish"       →  it becomes the latest release
 
-A user clicks             →  Lychnos downloads it, checks the signature,
+A user clicks             →  Locruss downloads it, checks the signature,
 "Check for updates"          installs it and restarts (chats and models are kept)
 ```
 
@@ -23,7 +23,7 @@ Normal pushes are always safe: users only get what you explicitly publish.
 ## One-time setup (done; kept for reference)
 
 1. **Repository address.** `src-tauri/tauri.conf.json` → `plugins.updater.endpoints` points at
-   `https://github.com/Pereira3/Lychnos/releases/latest/download/latest.json`. If the repository ever moves or is
+   `https://github.com/Pereira3/Locruss/releases/latest/download/latest.json`. If the repository ever moves or is
    renamed again, change it there (a placeholder containing `OWNER/REPO` switches updates off).
 2. **Make the repository public** (GitHub → Settings → General → Danger Zone → Change visibility), so users can
    download releases without logging in.
@@ -34,7 +34,7 @@ Normal pushes are always safe: users only get what you explicitly publish.
    - Under **Deployment branches and tags**, choose **Selected branches and tags** and add the tag rule `v*`, so
      only version tags (and manual runs from them) can use the key.
    - In that environment, **Add environment secret**: name `TAURI_SIGNING_PRIVATE_KEY`; value: open
-     `C:\Users\<you>\.lychnos\updater.key` in Notepad and paste everything.
+     `C:\Users\<you>\.locruss\updater.key` in Notepad and paste everything.
    - If you had added the key as a **repository** secret (Settings → Secrets and variables → Actions), delete that
      copy: only the environment secret is protected by your approval.
    - Turn on **two-factor authentication** for your GitHub account (GitHub → Settings → Password and
@@ -51,12 +51,25 @@ Normal pushes are always safe: users only get what you explicitly publish.
 The version number lives only in `package.json`.
 
 1. Commit your changes.
-2. Run `npm version patch` (0.1.2 → 0.1.3) or `npm version minor` (→ 0.2.0).
-   This updates `package.json`, makes a commit and creates the tag `v0.1.3`.
+2. Run `npm version patch` (0.2.0 → 0.2.1) or `npm version minor` (0.1.3 → 0.2.0).
+   This updates `package.json`, makes a commit and creates the tag, for example `v0.2.0`.
 3. Run `git push --follow-tags`.
 4. GitHub → **Actions → Release**: the run waits for your approval. Click **Review deployments → Approve**.
-5. Wait ~10–15 minutes, then open GitHub → **Releases**. A draft "Lychnos v0.1.3" is there with the installer.
+5. Wait ~10–15 minutes, then open GitHub → **Releases**. A draft "Locruss v0.2.0" is there with the installer.
    Check it and click **Publish release**.
+
+**Every release's notes keep one line for people still on Lychnos** (the app's name up to 0.1.3). Their app
+shows "Lychnos X is available" with the newest notes, whichever version that is, so say there:
+*"Lychnos is now Locruss. The update asks before it changes anything, keeps all your chats, models and
+settings, and lets you go back."*
+
+**The carry-over from Lychnos stays in the code** (`src-tauri/src/rebrand.rs`, the `OLD_*` names in
+`paths.rs`, the "Lychnos is now Locruss" dialog, the shortcut step in `src-tauri/windows/hooks.nsh`).
+A Lychnos install always updates straight to the newest version, never through the ones in between, so
+removing it from a later version would strand those users.
+
+**The repository must keep the name `Locruss`, and no new repository may be called `Lychnos`:** installed
+copies of Lychnos look for updates at the old address, which GitHub redirects only while that name is unused.
 
 **Re-running a failed release:** GitHub → Actions → Release → **Run workflow**, and in "Use workflow from" pick
 the **tag** (e.g. `v0.1.3`), not `main`: the signing key is only available to version tags.
@@ -82,7 +95,7 @@ the setup asks for **two-factor authentication** and **your approval in the `rel
 signed build, and why releases are created as drafts you publish yourself.
 
 **What if the key is lost** (e.g. the secret was deleted)? Nothing breaks and no data is lost:
-1. Run `npx tauri signer generate --ci -w %USERPROFILE%\.lychnos\updater.key --force`.
+1. Run `npx tauri signer generate --ci -w %USERPROFILE%\.locruss\updater.key --force`.
 2. Put the new `.pub` file's contents in `tauri.conf.json` → `plugins.updater.pubkey`, and the new private key
    in the GitHub secret.
 3. Publish a release. Users on older versions can't verify it, so they download and run the new installer once

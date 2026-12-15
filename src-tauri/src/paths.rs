@@ -1,8 +1,8 @@
 //! Where the app keeps its data.
 //!
 //! Everything the app creates lives under one user-chosen "data folder" (default
-//! `%LOCALAPPDATA%\LychnosData`), marked by a `.lychnos` file. Outside it there is only a tiny
-//! pointer that remembers where that folder is: `%APPDATA%\Lychnos\location.json`, plus a
+//! `%LOCALAPPDATA%\LocrussData`), marked by a `.locruss` file. Outside it there is only a tiny
+//! pointer that remembers where that folder is: `%APPDATA%\Locruss\location.json`, plus a
 //! plain-text copy (`location.txt`) that the Windows uninstaller can read.
 
 use std::fs;
@@ -21,8 +21,15 @@ pub const FOLDERS: &[(&str, &str)] = &[
     ("logs", "Logs"),
 ];
 
-/// Marks a folder as Lychnos's own data folder. Nothing is ever deleted from a folder without it.
-pub const MARKER: &str = ".lychnos";
+/// Marks a folder as Locruss's own data folder. Nothing is ever deleted from a folder without it.
+pub const MARKER: &str = ".locruss";
+
+/// Names from when the app was called Lychnos. An install carried over from then may still have
+/// them: they are recognised everywhere, and renamed only when the user agrees (see `rebrand`).
+pub const OLD_MARKER: &str = ".lychnos";
+pub const OLD_CONFIG_DIR: &str = "Lychnos";
+pub const OLD_DATA_DIR: &str = "LychnosData";
+pub const OLD_IDENTIFIER: &str = "com.lychnos.app";
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -56,7 +63,7 @@ impl Paths {
     pub fn ensure(&self) -> Result<()> {
         // Outside the user profile (e.g. D:\), folders inherit permissions that let other accounts on
         // the PC read chats and replace the engine program. So there:
-        // - a folder created by someone else (e.g. a pre-planted D:\LychnosData) is never used;
+        // - a folder created by someone else (e.g. a pre-planted D:\LocrussData) is never used;
         // - on every start the folder is locked to this user (plus SYSTEM and Administrators),
         //   replacing its whole access list.
         let outside = !inside_user_profile(&self.root);
@@ -72,8 +79,9 @@ impl Paths {
                 .with_context(|| format!("cannot create {}", self.folder(name).display()))?;
         }
         let marker = self.root.join(MARKER);
-        if !marker.exists() {
-            fs::write(&marker, "This folder holds Lychnos data (chats, models, settings).\n")?;
+        // A folder still carrying the old mark keeps it until the user agrees to the rename.
+        if !marker.exists() && !self.root.join(OLD_MARKER).exists() {
+            fs::write(&marker, "This folder holds Locruss data (chats, models, settings).\n")?;
         }
         Ok(())
     }
@@ -88,14 +96,14 @@ pub fn inside_user_profile(p: &Path) -> bool {
     }
 }
 
-/// Accounts allowed to own Lychnos's data and engine files: this user, SYSTEM, Administrators.
+/// Accounts allowed to own Locruss's data and engine files: this user, SYSTEM, Administrators.
 #[cfg(windows)]
 pub fn require_owned_by_me(path: &Path) -> Result<()> {
     let owner = win::owner_sid(path)?;
     let me = win::current_user_sid()?;
     if owner != me && owner != "S-1-5-18" && owner != "S-1-5-32-544" {
         bail!(
-            "{} was created by another Windows account, so Lychnos won't use it (it could contain files \
+            "{} was created by another Windows account, so Locruss won't use it (it could contain files \
              planted by that account). Choose another folder.",
             path.display()
         );
@@ -109,12 +117,12 @@ pub fn require_owned_by_me(_path: &Path) -> Result<()> {
 }
 
 /// `require_owned_by_me` for a folder and everything inside it. Links (symlinks, junctions) are
-/// refused rather than followed: Lychnos never creates them, so one there was put by someone else.
+/// refused rather than followed: Locruss never creates them, so one there was put by someone else.
 pub fn require_tree_owned_by_me(dir: &Path) -> Result<()> {
     const MAX_ENTRIES: usize = 20_000;
     let mut seen = 0usize;
     if is_link(dir) {
-        bail!("{} is a link, which Lychnos never creates; it won't use this folder", dir.display());
+        bail!("{} is a link, which Locruss never creates; it won't use this folder", dir.display());
     }
     let mut stack = vec![dir.to_path_buf()];
     require_owned_by_me(dir)?;
@@ -128,7 +136,7 @@ pub fn require_tree_owned_by_me(dir: &Path) -> Result<()> {
             let p = entry.path();
             let ft = entry.file_type()?;
             if ft.is_symlink() {
-                bail!("{} is a link, which Lychnos never creates; it won't use this folder", p.display());
+                bail!("{} is a link, which Locruss never creates; it won't use this folder", p.display());
             }
             require_owned_by_me(&p)?;
             if ft.is_dir() {
@@ -313,6 +321,12 @@ pub(crate) fn is_network_path(_p: &Path) -> bool {
 }
 
 pub fn is_data_folder(root: &Path) -> bool {
+    root.join(MARKER).is_file() || root.join(OLD_MARKER).is_file()
+}
+
+/// Marked with Locruss's own mark (not just the old one). Locruss's uninstaller only ever offers to
+/// delete such a folder, so data that Lychnos may still be using is never offered.
+pub fn is_locruss_data_folder(root: &Path) -> bool {
     root.join(MARKER).is_file()
 }
 
@@ -322,11 +336,11 @@ struct Location {
 }
 
 /// Folder (under %APPDATA%) holding the pointer file.
-const CONFIG_DIR: &str = "Lychnos";
-/// Default data folder name (under %LOCALAPPDATA%). Deliberately NOT "Lychnos": the installer
-/// puts the program itself in %LOCALAPPDATA%\Lychnos, and data must never live in the program
+const CONFIG_DIR: &str = "Locruss";
+/// Default data folder name (under %LOCALAPPDATA%). Deliberately NOT "Locruss": the installer
+/// puts the program itself in %LOCALAPPDATA%\Locruss, and data must never live in the program
 /// folder (uninstalling would delete it).
-const DATA_DIR: &str = "LychnosData";
+pub const DATA_DIR: &str = "LocrussData";
 
 /// Set by `--first-run-preview`: the app behaves as on a brand-new PC (welcome screen), using a
 /// separate pointer file that is reset at every start, so the real setup is never touched.
@@ -343,7 +357,7 @@ pub fn is_preview() -> bool {
     PREVIEW.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The folder holding the pointer file (`%APPDATA%\Lychnos`).
+/// The folder holding the pointer file (`%APPDATA%\Locruss`).
 pub fn config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join(CONFIG_DIR))
 }
@@ -364,22 +378,24 @@ pub fn program_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
-/// A data folder must be named "LychnosData" (the UI creates it inside the folder the user
+/// A data folder must be named "LocrussData" (the UI creates it inside the folder the user
 /// picks) or already be marked as one, and must not be inside the program folder.
 pub fn check_root(root: &Path) -> Result<()> {
-    let named = root.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(DATA_DIR));
+    let named = root
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(DATA_DIR) || n.to_string_lossy().eq_ignore_ascii_case(OLD_DATA_DIR));
     if !named && !is_data_folder(root) {
-        bail!("The data folder must be a folder named {DATA_DIR} (Lychnos creates it inside the folder you pick).");
+        bail!("The data folder must be a folder named {DATA_DIR} (Locruss creates it inside the folder you pick).");
     }
     if is_network_path(root) {
-        bail!("Network folders can't be used for Lychnos data. Choose a folder on this PC.");
+        bail!("Network folders can't be used for Locruss data. Choose a folder on this PC.");
     }
     if let Some(prog) = program_dir() {
-        // Path::starts_with compares whole components, so "LychnosData" is not inside "Lychnos".
+        // Path::starts_with compares whole components, so "LocrussData" is not inside "Locruss".
         let (r, p) = (normalize(root), normalize(&prog));
         if r.starts_with(&p) || p.starts_with(&r) {
             bail!(
-                "That folder contains the Lychnos program itself ({}). Choose another folder, so uninstalling the app can never delete your data.",
+                "That folder contains the Locruss program itself ({}). Choose another folder, so uninstalling the app can never delete your data.",
                 prog.display()
             );
         }
@@ -394,8 +410,34 @@ fn normalize(p: &Path) -> PathBuf {
 
 /// The saved data folder, if the user already chose one.
 pub fn load_root() -> Option<PathBuf> {
-    let loc: Location = serde_json::from_str(&fs::read_to_string(pointer_file()?).ok()?).ok()?;
-    Some(loc.root)
+    let read = |file: PathBuf| -> Option<PathBuf> {
+        let loc: Location = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
+        Some(loc.root)
+    };
+    if let Some(root) = pointer_file().and_then(read) {
+        return Some(or_renamed_sibling(root));
+    }
+    // An install carried over from Lychnos: its note of where the data is.
+    if is_preview() {
+        return None;
+    }
+    dirs::config_dir().map(|d| d.join(OLD_CONFIG_DIR).join("location.json")).and_then(read).map(or_renamed_sibling)
+}
+
+/// The folder a note names, or, when that folder is gone and the same data sits right next to it
+/// under the app's other name, that one: a rename between the two names that was cut short (power
+/// loss, or the note could not be written) must never end in an empty new folder.
+fn or_renamed_sibling(root: PathBuf) -> PathBuf {
+    if fs::symlink_metadata(&root).is_ok() {
+        return root;
+    }
+    let other = match root.file_name().and_then(|n| n.to_str()) {
+        Some(n) if n.eq_ignore_ascii_case(OLD_DATA_DIR) => DATA_DIR,
+        Some(n) if n.eq_ignore_ascii_case(DATA_DIR) => OLD_DATA_DIR,
+        _ => return root,
+    };
+    let sibling = root.with_file_name(other);
+    if is_data_folder(&sibling) && !is_link(&sibling) { sibling } else { root }
 }
 
 pub fn save_root(root: &Path) -> Result<()> {
@@ -438,13 +480,13 @@ pub fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
-/// Removes everything Lychnos stored in its data folder: its own subfolders, settings and
-/// marker, then the folder itself if that leaves it empty. Only names Lychnos created are
+/// Removes everything Locruss stored in its data folder: its own subfolders, settings and
+/// marker, then the folder itself if that leaves it empty. Only names Locruss created are
 /// touched, so other files a user may have put there survive. Refuses unmarked folders.
 /// Returns true if the data folder itself was removed (false = it still holds other files).
 pub fn remove_all_data(paths: &Paths) -> Result<bool> {
     if !is_data_folder(&paths.root) {
-        bail!("{} is not marked as a Lychnos data folder, so nothing was deleted", paths.root.display());
+        bail!("{} is not marked as a Locruss data folder, so nothing was deleted", paths.root.display());
     }
     for (name, _) in FOLDERS {
         let p = paths.folder(name);
@@ -455,7 +497,7 @@ pub fn remove_all_data(paths: &Paths) -> Result<bool> {
             fs::remove_dir_all(&p).with_context(|| format!("cannot delete {}", p.display()))?;
         }
     }
-    for f in [paths.settings_file(), paths.root.join(MARKER)] {
+    for f in [paths.settings_file(), paths.root.join(MARKER), paths.root.join(OLD_MARKER)] {
         let _ = fs::remove_file(f);
     }
     // Leftover temporary files from an interrupted settings save (settings.<n>.tmp).
@@ -468,7 +510,7 @@ pub fn remove_all_data(paths: &Paths) -> Result<bool> {
     Ok(fs::remove_dir(&paths.root).is_ok()) // only succeeds if empty
 }
 
-/// Removes the pointer files in %APPDATA%\Lychnos (used when uninstalling everything).
+/// Removes the pointer files in %APPDATA%\Locruss (used when uninstalling everything).
 pub fn remove_config() {
     if let Some(dir) = config_dir() {
         let _ = fs::remove_dir_all(dir);
@@ -476,26 +518,26 @@ pub fn remove_config() {
 }
 
 /// Removes the window's own cache (WebView2 profile), named after the app identifier. Only
-/// possible while Lychnos is closed (the uninstaller runs it then).
+/// possible while Locruss is closed (the uninstaller runs it then).
 pub fn remove_window_cache() {
-    const IDENTIFIER: &str = "com.lychnos.app";
+    const IDENTIFIER: &str = "com.locruss.app";
     for base in [dirs::data_local_dir(), dirs::config_dir()].into_iter().flatten() {
         let _ = fs::remove_dir_all(base.join(IDENTIFIER));
     }
 }
 
 /// Delete everything inside one of the data subfolders, keeping the subfolder itself.
-/// Refuses anything that is not directly inside a marked Lychnos data folder.
+/// Refuses anything that is not directly inside a marked Locruss data folder.
 pub fn clear_dir(path: &Path) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
     if !path.parent().is_some_and(is_data_folder) {
-        bail!("{} is not inside a Lychnos data folder, so nothing was deleted", path.display());
+        bail!("{} is not inside a Locruss data folder, so nothing was deleted", path.display());
     }
     if is_link(path) {
         bail!(
-            "{} is a link to a folder elsewhere (perhaps shared with another app), so Lychnos won't empty it",
+            "{} is a link to a folder elsewhere (perhaps shared with another app), so Locruss won't empty it",
             path.display()
         );
     }
@@ -523,20 +565,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rename_cut_short_still_finds_the_data() {
+        let base = std::env::temp_dir().join(format!("locruss-sibling-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (old, new) = (base.join(OLD_DATA_DIR), base.join(DATA_DIR));
+        fs::create_dir_all(&new).unwrap();
+        // Not marked: never taken for the data.
+        assert_eq!(or_renamed_sibling(old.clone()), old);
+        fs::write(new.join(MARKER), "x").unwrap();
+        assert_eq!(or_renamed_sibling(old.clone()), new, "the note names the old folder, the data is under the new name");
+        assert_eq!(or_renamed_sibling(new.clone()), new, "a folder that exists is used as it is");
+        // The other direction (going back was cut short).
+        fs::rename(&new, &old).unwrap();
+        assert_eq!(or_renamed_sibling(new.clone()), old);
+        // Both exist: the one the note names stays in use, nothing is guessed.
+        fs::create_dir_all(&new).unwrap();
+        assert_eq!(or_renamed_sibling(new.clone()), new);
+        // Any other folder name is left alone.
+        assert_eq!(or_renamed_sibling(base.join("Elsewhere")), base.join("Elsewhere"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn never_uses_the_program_folder() {
         let prog = program_dir().unwrap();
         assert!(check_root(&prog).is_err());
-        assert!(check_root(&prog.join("LychnosData")).is_err());
+        assert!(check_root(&prog.join("LocrussData")).is_err());
         assert!(check_root(&default_root()).is_ok());
-        assert!(default_root().ends_with("LychnosData"));
+        assert!(default_root().ends_with("LocrussData"));
     }
 
     #[test]
     fn data_folder_must_be_named_or_marked() {
-        let tmp = std::env::temp_dir().join("lychnos-paths-test");
+        let tmp = std::env::temp_dir().join("locruss-paths-test");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("Documents")).unwrap();
-        assert!(check_root(&tmp.join("LychnosData")).is_ok());
+        assert!(check_root(&tmp.join("LocrussData")).is_ok());
         assert!(check_root(&tmp.join("Documents")).is_err());
         fs::write(tmp.join("Documents").join(MARKER), "").unwrap();
         assert!(check_root(&tmp.join("Documents")).is_ok());
@@ -545,7 +609,7 @@ mod tests {
 
     #[test]
     fn never_deletes_outside_a_marked_folder() {
-        let tmp = std::env::temp_dir().join("lychnos-delete-test");
+        let tmp = std::env::temp_dir().join("locruss-delete-test");
         let _ = fs::remove_dir_all(&tmp);
 
         // An unmarked folder that happens to contain a "models" folder: untouched.
@@ -557,7 +621,7 @@ mod tests {
         assert!(other.models().join("keep.txt").exists());
 
         // A real data folder with a file of the user's: our files go, theirs stays.
-        let data = Paths::new(tmp.join("LychnosData"));
+        let data = Paths::new(tmp.join("LocrussData"));
         data.ensure().unwrap();
         fs::write(data.models().join("m.gguf"), "x").unwrap();
         fs::write(data.root.join("my-notes.txt"), "not ours").unwrap();
@@ -572,12 +636,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn never_deletes_through_a_folder_link() {
-        let tmp = std::env::temp_dir().join("lychnos-link-test");
+        let tmp = std::env::temp_dir().join("locruss-link-test");
         let _ = fs::remove_dir_all(&tmp);
         let shared = tmp.join("OtherAppModels");
         fs::create_dir_all(&shared).unwrap();
         fs::write(shared.join("their-model.gguf"), "x").unwrap();
-        let data = Paths::new(tmp.join("LychnosData"));
+        let data = Paths::new(tmp.join("LocrussData"));
         data.ensure().unwrap();
         fs::remove_dir(data.models()).unwrap();
         let ok = std::process::Command::new("cmd")
@@ -601,7 +665,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn tree_check_refuses_links() {
-        let tmp = std::env::temp_dir().join("lychnos-tree-test");
+        let tmp = std::env::temp_dir().join("locruss-tree-test");
         let _ = fs::remove_dir_all(&tmp);
         let engine = tmp.join("engine");
         fs::create_dir_all(engine.join("sub")).unwrap();
@@ -632,9 +696,9 @@ mod acl {
     #[test]
     #[ignore]
     fn data_folder_outside_profile_is_private() {
-        let base = PathBuf::from(r"C:\lychnos-acl-test");
+        let base = PathBuf::from(r"C:\locruss-acl-test");
         let _ = fs::remove_dir_all(&base);
-        let data = Paths::new(base.join("LychnosData"));
+        let data = Paths::new(base.join("LocrussData"));
         data.ensure().unwrap();
         let out = std::process::Command::new("icacls").arg(&data.root).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();

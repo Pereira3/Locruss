@@ -1,6 +1,6 @@
 // Builds the Windows installer.
 // If the updater signing key is available (env TAURI_SIGNING_PRIVATE_KEY, or the file
-// %USERPROFILE%\.lychnos\updater.key), the installer is also signed for in-app updates.
+// %USERPROFILE%\.locruss\updater.key), the installer is also signed for in-app updates.
 // Without a key it still builds, just without the update signature.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 const env = { ...process.env };
 const args = ["tauri", "build"];
-const keyFile = join(homedir(), ".lychnos", "updater.key");
+const keyFile = join(homedir(), ".locruss", "updater.key");
 
 if (!env.TAURI_SIGNING_PRIVATE_KEY && existsSync(keyFile)) {
   env.TAURI_SIGNING_PRIVATE_KEY = keyFile; // the Tauri CLI accepts a path here

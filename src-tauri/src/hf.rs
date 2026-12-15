@@ -168,7 +168,7 @@ pub async fn lookup(
     let info: RepoInfo = resp.json().await?;
     if !matches!(info.gated, serde_json::Value::Bool(false) | serde_json::Value::Null) {
         bail!(
-            "{repo} requires accepting its license and logging in on Hugging Face, which Lychnos doesn't support. \
+            "{repo} requires accepting its license and logging in on Hugging Face, which Locruss doesn't support. \
              Look for a GGUF version by another publisher (search \"{} GGUF\").",
             repo.rsplit('/').next().unwrap_or(repo)
         );
@@ -265,7 +265,7 @@ pub async fn lookup(
             "This model is only available split into several files, and a part is missing or can't be verified. Try a smaller version of it.".to_string()
         } else {
             format!(
-                "{repo} has no GGUF files. Lychnos needs models in GGUF format: search Hugging Face for \"{} GGUF\".",
+                "{repo} has no GGUF files. Locruss needs models in GGUF format: search Hugging Face for \"{} GGUF\".",
                 repo.rsplit('/').next().unwrap_or(repo)
             )
         });
@@ -457,8 +457,8 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_lookup() {
-        let http = reqwest::Client::builder().user_agent("Lychnos-test").build().unwrap();
-        let paths = Paths::new(std::env::temp_dir().join("lychnos-hf-test"));
+        let http = reqwest::Client::builder().user_agent("Locruss-test").build().unwrap();
+        let paths = Paths::new(std::env::temp_dir().join("locruss-hf-test"));
         let hw = crate::hardware::detect();
         let build = crate::engine::find("llama-vulkan");
         let l = lookup(&http, "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF", &paths, &hw, build).await.unwrap();

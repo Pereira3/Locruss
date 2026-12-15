@@ -62,7 +62,7 @@ pub fn tool_definitions() -> Value {
 fn search_client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
-            .user_agent(concat!("Lychnos/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Locruss/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .build()
@@ -85,7 +85,7 @@ pub fn safe_query(query: &str) -> String {
 
 fn no_redirect(resp: reqwest::Response, provider: &str) -> Result<reqwest::Response> {
     if resp.status().is_redirection() {
-        bail!("{provider} tried to send the search to another website, which Lychnos doesn't allow");
+        bail!("{provider} tried to send the search to another website, which Locruss doesn't allow");
     }
     Ok(resp)
 }
@@ -158,7 +158,7 @@ pub async fn search(s: &Settings, query: &str) -> Result<(Vec<SearchResult>, &'s
     Ok((results, p))
 }
 
-/// How long Lychnos leaves DuckDuckGo alone after it blocked a search. Asking again during a block
+/// How long Locruss leaves DuckDuckGo alone after it blocked a search. Asking again during a block
 /// keeps it going, so searches in that time are answered here, without a request.
 const DDG_PAUSE: Duration = Duration::from_secs(5 * 60);
 /// The least time between two searches sent to DuckDuckGo: a model that searches several times for
@@ -197,7 +197,7 @@ fn ddg_blocked(left: Duration) -> String {
     let minutes = left.as_secs().div_ceil(60).max(1);
     format!(
         "DuckDuckGo temporarily blocked searches from this connection (this happens after many searches in a short \
-         time). Lychnos will not ask it again for about {minutes} minute{}, so the block can clear; nothing was sent to \
+         time). Locruss will not ask it again for about {minutes} minute{}, so the block can clear; nothing was sent to \
          any other search engine. To search right now, choose another search provider in Settings",
         if minutes == 1 { "" } else { "s" }
     )
@@ -501,7 +501,7 @@ pub async fn read_page(url: &str) -> Result<(String, String)> {
         .map_err(|_| anyhow!("this page is too complex to read"))?
         .context("could not process the page")?;
     if needs_javascript(scripted, &text) {
-        bail!("this page builds its content with JavaScript, which Lychnos does not run, so almost none of its text could be read. Use another result");
+        bail!("this page builds its content with JavaScript, which Locruss does not run, so almost none of its text could be read. Use another result");
     }
     if text.chars().count() > MAX_PAGE_CHARS {
         text = text.chars().take(MAX_PAGE_CHARS).collect::<String>() + "\n[… page truncated]";
@@ -510,7 +510,7 @@ pub async fn read_page(url: &str) -> Result<(String, String)> {
 }
 
 /// A page that came back nearly empty although it carries scripts: its content is built in the
-/// browser. Lychnos never runs a site's code, so this is said plainly and the search can move on.
+/// browser. Locruss never runs a site's code, so this is said plainly and the search can move on.
 fn needs_javascript(scripted: bool, text: &str) -> bool {
     scripted && text.split_whitespace().map(|w| w.chars().count()).sum::<usize>() < 200
 }

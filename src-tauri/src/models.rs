@@ -61,7 +61,7 @@ pub struct CatalogModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<Projector>,
     /// A very large model published as several files (`…-00001-of-00003.gguf`): its parts in order,
-    /// each pinned by SHA-256. They are downloaded, checked and joined into the one file Lychnos
+    /// each pinned by SHA-256. They are downloaded, checked and joined into the one file Locruss
     /// uses; `sha256` is then the joined file's own fingerprint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part>,
@@ -138,7 +138,7 @@ pub fn save_custom(paths: &Paths, m: &CatalogModel) -> Result<()> {
     crate::paths::write_atomic(&sidecar(paths, &m.id), serde_json::to_string_pretty(m)?.as_bytes())
 }
 
-/// How demanding a model is for this PC. Lychnos recommends the best-quality model with a low or
+/// How demanding a model is for this PC. Locruss recommends the best-quality model with a low or
 /// medium demand, so a capable PC gets a capable model; "high" still works, but uses most of the
 /// memory or is slower; "too big" would not run well.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -554,8 +554,8 @@ async fn download_model_file(
 }
 
 /// A model published in several files: each part is downloaded from the pinned version and checked
-/// against its fingerprint, then the parts are joined into the one file Lychnos uses. The parts are
-/// kept under names Lychnos chooses (not the repository's), in the model's own parts folder, and
+/// against its fingerprint, then the parts are joined into the one file Locruss uses. The parts are
+/// kept under names Locruss chooses (not the repository's), in the model's own parts folder, and
 /// removed once joined; an interrupted download resumes part by part.
 async fn download_parts(
     app: &AppHandle,

@@ -1,4 +1,4 @@
-// Lychnos — UI logic. Talks to the Rust backend through Tauri commands and events.
+// Locruss — UI logic. Talks to the Rust backend through Tauri commands and events.
 const { invoke, Channel } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -34,7 +34,7 @@ function gb(bytes) {
 }
 
 let toastTimer;
-/// A message from Lychnos, in the top right corner of the window (never over the conversation or the
+/// A message from Locruss, in the top right corner of the window (never over the conversation or the
 /// message box). Errors stay until closed; other messages go away on their own after a few seconds.
 function toast(text, isError = false) {
   const box = $("#notices");
@@ -148,14 +148,14 @@ function useAsMessage(text) {
 
 // ------------------------------------------------------------------ first run
 
-/// Lychnos always keeps its data in its own "LychnosData" folder inside the folder the user
+/// Locruss always keeps its data in its own "LocrussData" folder inside the folder the user
 /// picks, so it never mixes with (or deletes) other files there.
-const dataFolderIn = (p) => p.replace(/[\\/]$/, "") + (/[\\/]LychnosData$/i.test(p) ? "" : "\\LychnosData");
+const dataFolderIn = (p) => p.replace(/[\\/]$/, "") + (/[\\/](Locruss|Lychnos)Data$/i.test(p) ? "" : "\\LocrussData");
 
 async function boot() {
   const b = await invoke("bootstrap");
   if (b.preview) {
-    document.title = "Lychnos — first-run preview";
+    document.title = "Locruss — first-run preview";
     document.body.insertAdjacentHTML("afterbegin",
       `<div class="preview-banner">First-run preview: behaves like a brand-new install. Settings changes last only for this window and
        deleting is disabled, but chats you send and models you download are saved in the folder you pick. Pick your existing folder
@@ -179,9 +179,105 @@ async function boot() {
   startApp(false);
 }
 
+// ---------------------------------------------------------------- the window's own buttons
+// The Windows top bar is hidden; dragging and double-click-to-maximise are done by Tauri on the
+// elements marked data-tauri-drag-region. These three do what the Windows buttons did.
+{
+  const win = window.__TAURI__.window.getCurrentWindow();
+  $("#win-min").onclick = () => win.minimize();
+  $("#win-max").onclick = () => win.toggleMaximize();
+  $("#win-close").onclick = () => win.close();
+  const showState = async () => {
+    const max = await win.isMaximized().catch(() => false);
+    $("#win-max").title = max ? "Restore" : "Maximise";
+    $("#win-max").setAttribute("aria-label", max ? "Restore" : "Maximise");
+    $("#win-max svg").innerHTML = max
+      ? '<rect x=".5" y="2.5" width="7" height="7"/><path d="M2.5 2.5v-2h7v7h-2"/>'
+      : '<rect x=".5" y=".5" width="9" height="9"/>';
+  };
+  win.onResized(showState).catch(() => {});
+  showState();
+}
+
+// ---------------------------------------------------------------- carried over from Lychnos
+// Nothing is changed before the user chooses; "Not now" asks again at the next start.
+async function checkRebrand() {
+  let info;
+  try { info = await invoke("rebrand_status"); } catch { return; }
+  $("#go-back-row").classList.toggle("hidden", !(info.fromLychnos || info.pending));
+  if (info.pending) $("#rebrand").classList.remove("hidden");
+}
+
+function rebrandButtons(mode) {
+  // "ask": the three choices. "retry": a step failed. "done": all steps worked. "left": going back.
+  $("#rb-back").classList.toggle("hidden", mode !== "ask");
+  $("#rb-later").classList.toggle("hidden", mode === "done" || mode === "left");
+  $("#rb-later").textContent = mode === "retry" ? "Later" : "Not now";
+  $("#rb-go").textContent = { ask: "Continue", retry: "Try again", done: "Done", left: "Close Locruss" }[mode];
+  $("#rb-go").dataset.mode = mode;
+}
+
+async function rebrandGoBack() {
+  if (!(await confirmBox("Go back to Lychnos? Your data folder is given Lychnos's name again and Locruss is removed. Nothing is lost.", "Go back"))) return;
+  let message;
+  try { message = await call("rebrand_go_back"); } catch { return; }
+  $("#rb-title").textContent = "Back to Lychnos";
+  $("#rb-text").textContent = message;
+  $("#rb-sub").classList.add("hidden");
+  $("#rb-steps").classList.add("hidden");
+  rebrandButtons("left");
+  $("#rebrand").classList.remove("hidden");
+}
+
+function initRebrand() {
+  rebrandButtons("ask");
+  $("#rb-later").onclick = () => $("#rebrand").classList.add("hidden");
+  $("#rb-back").onclick = rebrandGoBack;
+  $("#go-back").onclick = rebrandGoBack;
+  $("#rb-go").onclick = async () => {
+    const mode = $("#rb-go").dataset.mode;
+    if (mode === "left") return invoke("rebrand_leave");
+    if (mode === "done") return location.reload(); // the data folder has a new path
+    $("#rb-go").disabled = $("#rb-later").disabled = $("#rb-back").disabled = true;
+    $("#rb-go").textContent = "Working…";
+    let steps = null;
+    // At start the AI is usually still loading: wait for it (up to two minutes) instead of making
+    // the user press again.
+    for (let i = 0; i < 60 && !steps; i++) {
+      try { steps = await invoke("rebrand_apply"); }
+      catch (e) {
+        if (i < 59 && /Wait until the current answer/.test(String(e))) {
+          $("#rb-go").textContent = "Waiting for the AI to be ready…";
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        toast(String(e), true);
+        break;
+      }
+    }
+    $("#rb-go").disabled = $("#rb-later").disabled = $("#rb-back").disabled = false;
+    if (!steps) return rebrandButtons("ask");
+    const list = $("#rb-steps");
+    list.replaceChildren(...steps.map((s) => {
+      const li = document.createElement("li");
+      const mark = document.createElement("span"); mark.className = "mark " + (s.ok ? "ok" : "no"); mark.textContent = s.ok ? "✓" : "✕";
+      const text = document.createElement("span"); text.textContent = s.label;
+      if (s.detail) { const d = document.createElement("small"); d.className = "muted"; d.textContent = s.detail; text.appendChild(d); }
+      li.append(mark, text);
+      return li;
+    }));
+    list.classList.remove("hidden");
+    $("#rb-sub").classList.add("hidden");
+    rebrandButtons(steps.every((s) => s.ok) ? "done" : "retry");
+  };
+}
+
 async function startApp(firstRun) {
   $("#app").classList.remove("hidden");
+  initRebrand();
   await refresh();
+  if (ui.overview.settings.theme) applyTheme(ui.overview.settings.theme); // the saved choice wins over the window's own memory
+  checkRebrand();
   setStatus(ui.overview.status);
   await loadChats();
   showChat(null);
@@ -195,7 +291,7 @@ async function startApp(firstRun) {
   }
   if (ov.settings.checkUpdates) {
     invoke("check_update")
-      .then((u) => { if (u.available) toast(`Lychnos ${u.available} is available — Settings → Updates.`); })
+      .then((u) => { if (u.available) toast(`Locruss ${u.available} is available — Settings → Updates.`); })
       .catch(() => {}); // offline or not set up: stay quiet
   }
 }
@@ -364,7 +460,7 @@ function renderSetup() {
     refresh();
   };
 
-  // Known once the engine has been started since Lychnos was opened.
+  // Known once the engine has been started since Locruss was opened.
   const chatBoxed = ov.chatSandbox == null ? "" : ov.chatSandbox === "on"
     ? `<div class="muted small">🔒 The engine was last started blocked from the network by Windows.</div>`
     : `<div class="muted small">The engine was started without Windows' network block on this PC (${esc(ov.chatSandbox)}). It still only listens on this PC, behind a key.</div>`;
@@ -435,15 +531,15 @@ function renderImageSetup() {
     catch (e) { if (String(e) !== "Cancelled") toast(String(e), true); }
     refresh();
   };
-  // Known once an image has been made since Lychnos was opened.
+  // Known once an image has been made since Locruss was opened.
   const boxed = ov.imageSandbox == null ? "" : ov.imageSandbox === "on"
     ? `<div class="muted small">🔒 The last image was made with the image engine blocked from the network by Windows.</div>`
-    : `<div class="muted small">The image engine ran without Windows' network block on this PC (${esc(ov.imageSandbox)}). It still opens no connection: Lychnos never gives it the options for that.</div>`;
+    : `<div class="muted small">The image engine ran without Windows' network block on this PC (${esc(ov.imageSandbox)}). It still opens no connection: Locruss never gives it the options for that.</div>`;
   $("#image-engines").innerHTML = engineItems(ov.imageEngines, rec, ov.settings.imageEngine, "image") + boxed;
   const smallest = Math.min(...ov.imageModels.map((m) => m.needGb));
   $("#image-memory-note").innerHTML = ov.recommendedImage || !["all", "image"].includes(ui.modelFilter) ? "" : `<div class="rec warn"><div class="text"><b>This PC may not have enough memory to create images.</b>
       <div class="muted small">The smallest image model needs about ${smallest} GB while it works, and this PC has ${ov.hardware.ramGb} GB in total.
-      Lychnos checks the free memory before each image and refuses rather than slow the PC down, so you can still try with other programs closed.</div></div></div>`;
+      Locruss checks the free memory before each image and refuses rather than slow the PC down, so you can still try with other programs closed.</div></div></div>`;
 }
 
 /// One image model in the "Models" list.
@@ -578,9 +674,9 @@ function roleNames(id) {
 function renderRoles() {
   const ov = ui.overview;
   const installed = ov.models.filter((m) => m.installed);
-  const intro = `<p class="muted small">Lychnos uses the right model for each chat. Usually only one fits in memory, so when a chat
-    needs a different model Lychnos loads it first, which takes a few seconds to a minute. When the model already loaded could
-    answer too, Lychnos asks whether to switch.</p>`;
+  const intro = `<p class="muted small">Locruss uses the right model for each chat. Usually only one fits in memory, so when a chat
+    needs a different model Locruss loads it first, which takes a few seconds to a minute. When the model already loaded could
+    answer too, Locruss asks whether to switch.</p>`;
   if (!installed.length) { $("#roles").innerHTML = intro + `<p class="muted small"><b>Download a model in “Models” below first.</b></p>`; return; }
   const tiles = ROLES.map((r) => {
     const current = ov.settings[r.setting] || "";
@@ -688,7 +784,7 @@ $("#view-setup").addEventListener("click", async (e) => {
     if (d.deleteModel) {
       const m = ui.overview.models.find((x) => x.model.id === d.deleteModel);
       const text = m && m.model.custom
-        ? `Remove ${m.model.name} from Lychnos and delete its file? ${m.model.repo ? "You can add it again from its Hugging Face link." : "Your original file is not touched: you can import it again."}`
+        ? `Remove ${m.model.name} from Locruss and delete its file? ${m.model.repo ? "You can add it again from its Hugging Face link." : "Your original file is not touched: you can import it again."}`
         : "Delete this model from the PC? You can download it again later.";
       if (await confirmBox(text)) await call("delete_model", { id: d.deleteModel });
     }
@@ -829,6 +925,7 @@ async function renderSettings() {
   await renderContextOptions();
   $("#pref-auto").checked = ov.settings.autoStart;
   $("#pref-updates").checked = ov.settings.checkUpdates;
+  if (ov.settings.theme && ov.settings.theme !== document.documentElement.dataset.theme) applyTheme(ov.settings.theme);
   $("#app-version").textContent = b.version;
   $("#search-provider").value = ov.settings.searchProvider;
   $("#brave-key").value = ov.settings.braveApiKey;
@@ -877,7 +974,7 @@ async function renderContextOptions() {
   sel.value = current && current.fit !== "tooBig" ? String(c.selected) : "0";
   $("#ctx-note").textContent =
     `Estimates for ${c.modelName || "the selected model"}, including the model itself. Its maximum is ${kLabel(c.modelMax)}. ` +
-    `When the AI starts, Lychnos checks the memory that is actually free and lowers the context if needed, ` +
+    `When the AI starts, Locruss checks the memory that is actually free and lowers the context if needed, ` +
     `so the PC never runs out of memory.`;
 }
 
@@ -887,6 +984,21 @@ const savePrefs = () => call("save_preferences", {
   checkUpdates: $("#pref-updates").checked,
 }).then(() => { refresh(); toast("Saved. A new context size applies the next time the AI starts."); });
 $("#pref-updates").onchange = savePrefs;
+
+// Theme: applied at once, remembered by the window (so it is right before the page is drawn, see
+// theme.js) and in settings.json.
+function applyTheme(theme) {
+  const t = theme === "dark" || theme === "light" ? theme : "gray";
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem("theme", t); } catch { /* not remembered by the window; settings.json still has it */ }
+  $("#pref-theme").value = t;
+}
+$("#pref-theme").value = document.documentElement.dataset.theme || "gray";
+$("#pref-theme").onchange = () => {
+  applyTheme($("#pref-theme").value);
+  if (ui.overview) ui.overview.settings.theme = $("#pref-theme").value; // so a redraw from what is already loaded keeps it
+  invoke("set_theme", { theme: $("#pref-theme").value }).catch(() => {}); // no data folder yet: kept by the window
+};
 
 // Updates
 $("#update-check").onclick = async () => {
@@ -908,7 +1020,7 @@ $("#update-check").onclick = async () => {
   }
 };
 $("#update-install").onclick = async () => {
-  if (!(await confirmBox("Install the update now? The AI will stop and Lychnos will restart. Your chats, models and settings are kept.", "Update"))) return;
+  if (!(await confirmBox("Install the update now? The AI will stop and Locruss will restart. Your chats, models and settings are kept.", "Update"))) return;
   $("#update-install").disabled = $("#update-check").disabled = true;
   try { await invoke("install_update"); } // the app restarts when done
   catch (e) { toast(String(e), true); $("#update-install").disabled = $("#update-check").disabled = false; }
@@ -941,11 +1053,11 @@ $("#uninstall-all").onclick = async () => {
   $("#uninstall-all").disabled = true;
   try {
     const r = await invoke("uninstall_everything");
-    const kept = r.folderKept ? ` The folder ${r.folderKept} was kept because it also contains files that aren't Lychnos's.` : "";
+    const kept = r.folderKept ? ` The folder ${r.folderKept} was kept because it also contains files that aren't Locruss's.` : "";
     if (r.uninstallerStarted) {
-      toast("All Lychnos data was deleted. Windows' uninstaller is opening; Lychnos will close." + kept);
+      toast("All Locruss data was deleted. Windows' uninstaller is opening; Locruss will close." + kept);
     } else {
-      toast("All Lychnos data was deleted." + kept + " This copy wasn't installed with the installer, so there is nothing to uninstall.");
+      toast("All Locruss data was deleted." + kept + " This copy wasn't installed with the installer, so there is nothing to uninstall.");
       setTimeout(() => location.reload(), 2500);
     }
   } catch (e) {
@@ -1067,7 +1179,7 @@ function messageEl(m) {
   return wrap;
 }
 
-/// Images Lychnos created, shown large. Click opens the image in the PC's own viewer.
+/// Images Locruss created, shown large. Click opens the image in the PC's own viewer.
 function createdImagesEl(list, chatId) {
   const box = document.createElement("div");
   box.className = "created-images";
@@ -1117,7 +1229,7 @@ function attachmentsEl(list, chatId) {
   for (const a of list) {
     const el = document.createElement("div");
     el.className = "att";
-    el.title = a.kind === "image" ? `${a.name} — click to open` : `${a.name} — click to see the text Lychnos read from it`;
+    el.title = a.kind === "image" ? `${a.name} — click to open` : `${a.name} — click to see the text Locruss read from it`;
     if (a.kind === "image") {
       const img = document.createElement("img");
       img.alt = a.name;
@@ -1633,7 +1745,7 @@ function renderImageToggle() {
     ? "Describe the change, e.g. “make the sky a sunset”, “remove the person on the left”…"
     : ui.imageMode
     ? "Describe the image to create, e.g. “a lighthouse at dusk, watercolour”…"
-    : "Ask Lychnos…  (Enter to send, Shift+Enter for a new line)";
+    : "Ask Locruss…  (Enter to send, Shift+Enter for a new line)";
   renderLock();
 }
 
@@ -1656,7 +1768,7 @@ $("#image-toggle").onclick = async () => {
   renderImageToggle();
   const chosen = ui.imageMode && ui.overview.imageModels.find((m) => m.model.id === s.imageModel);
   if (chosen && !comfortable(chosen.fit))
-    hint(`${chosen.model.name} needs about ${chosen.needGb} GB while it works, which is a lot for this PC (${chosen.fitNote}). Lychnos checks the free memory before each image, and may make it smaller or refuse.`, chosen.fit === "tooBig");
+    hint(`${chosen.model.name} needs about ${chosen.needGb} GB while it works, which is a lot for this PC (${chosen.fitNote}). Locruss checks the free memory before each image, and may make it smaller or refuse.`, chosen.fit === "tooBig");
   // Back to chatting: load the chat model again if it was unloaded for an image.
   if (!ui.imageMode && ui.status.phase === "stopped" && s?.model) invoke("start_engine").catch(() => {});
   $("#input").focus();
@@ -1742,7 +1854,7 @@ async function createImage(text) {
       ui.editSource = edit;
       renderPending();
     } else if (ui.chatId) {
-      // The chat now holds Lychnos's answer saying it couldn't make the image.
+      // The chat now holds Locruss's answer saying it couldn't make the image.
       ui.chat = await invoke("get_chat", { id: ui.chatId }).catch(() => ui.chat);
       renderMessages();
     }

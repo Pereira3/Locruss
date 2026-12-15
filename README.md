@@ -1,15 +1,16 @@
-# Lychnos
+# Locruss
 
 A private AI assistant that runs **entirely on your own PC**, as a normal desktop app.
 Chats, files and models never leave the computer: no cloud service, no account, no telemetry.
 
-> *Quaere verum.* (Latin: "Seek the truth.")
+> Local Rust Harness.
 
-**[⬇ Download Lychnos for Windows](https://github.com/Pereira3/Lychnos/releases/latest)** (see [Install](#install))
+**[⬇ Download Locruss for Windows](https://github.com/Pereira3/Locruss/releases/latest)** (see [Install](#install))
 
-**The name:** *lychnos* (λύχνος) is Greek for "lamp". Diogenes of Sinope walked through Athens in broad
-daylight carrying a lamp, "looking for an honest man". Lychnos is that lamp: you bring it your questions, it
-searches for answers, and it does so on your own machine, depending on no one.
+**The name:** *Locruss* stands for **Loc**al **Rus**t Harne**ss**. A harness is the software around an AI model that
+makes it usable: it starts the model, gives it your files and tools under rules you control, and shows you what it
+does. Locruss runs on your own PC and its core is written in Rust. Until version 0.1.3 the app was called
+**Lychnos**; see [Coming from Lychnos](#coming-from-lychnos).
 
 ---
 
@@ -20,32 +21,32 @@ searches for answers, and it does so on your own machine, depending on no one.
 - Windows 10 or 11, 64-bit. No administrator rights needed.
 - At least 16 GB of RAM recommended (8 GB works with the smallest model).
 - Free disk space for the model you choose: 3–20 GB (about 7 GB more if you also want to create images).
-- Internet only during setup (to download the AI engine and a model). After that Lychnos works offline.
+- Internet only during setup (to download the AI engine and a model). After that Locruss works offline.
 - A graphics card is optional. NVIDIA, AMD and Intel GPUs (including built-in ones) are used when present.
 
 ### Install
 
 1. **Download** the installer from the latest release:
-   **[github.com/Pereira3/Lychnos/releases/latest](https://github.com/Pereira3/Lychnos/releases/latest)**.
-   Under **Assets**, click **`Lychnos_<version>_x64-setup.exe`** (about 3 MB). The other files listed there
+   **[github.com/Pereira3/Locruss/releases/latest](https://github.com/Pereira3/Locruss/releases/latest)**.
+   Under **Assets**, click **`Locruss_<version>_x64-setup.exe`** (about 3 MB). The other files listed there
    (`.sig`, `latest.json`, source code) are for automatic updates and developers; you don't need them.
 2. **Run** the downloaded file. It installs for your user only; no administrator rights are needed.
 3. If Windows shows *"Windows protected your PC"*, click **More info → Run anyway**. This appears for any
    new app that Windows doesn't know yet.
-4. On the last page, tick **Create desktop shortcut** if you want one. Lychnos is also in the Start Menu.
+4. On the last page, tick **Create desktop shortcut** if you want one. Locruss is also in the Start Menu.
 
 From then on, new versions install from inside the app (**Settings → Updates**); you don't need to download
 the installer again.
 
-Lychnos uses Microsoft Edge WebView2 to draw its window, which is already part of Windows 11 and up-to-date
+Locruss uses Microsoft Edge WebView2 to draw its window, which is already part of Windows 11 and up-to-date
 Windows 10; the installer adds it only if it is missing.
 
 ### First start
 
-1. **Choose the data folder.** The default (`%LOCALAPPDATA%\LychnosData`) is fine for most people. If you pick
-   another place, Lychnos creates its own `LychnosData` folder inside it. Avoid OneDrive or other synced
+1. **Choose the data folder.** The default (`%LOCALAPPDATA%\LocrussData`) is fine for most people. If you pick
+   another place, Locruss creates its own `LocrussData` folder inside it. Avoid OneDrive or other synced
    folders, or your chats would be uploaded to the cloud.
-2. **Setup → AI engines → Text engine:** click **Install recommended**. Lychnos detects your hardware and picks
+2. **Setup → AI engines → Text engine:** click **Install recommended**. Locruss detects your hardware and picks
    the right build: CUDA for NVIDIA cards, Vulkan for AMD and Intel graphics, CPU otherwise. If that build does not
    work on your PC, it tries the next best one automatically.
 3. **Setup → Models:** pick a model and click **Download**. The color shows how demanding it is for your PC
@@ -73,14 +74,17 @@ Windows 10; the installer adds it only if it is missing.
   engines and how models work.
 - In an answer, a block of code or suggested text has **Copy** and **Use as message**: the second puts the text
   in the message box for you to read, change and send (nothing the AI writes is sent on its own).
-- Tips and errors about the message bar appear right above it; other messages from Lychnos appear in the top
+- Tips and errors about the message bar appear right above it; other messages from Locruss appear in the top
   right corner. Errors stay until you close them.
 - **Chats list:** search across all chats, rename ✎, export as Markdown ⤓, delete ✕.
 - **Start / Stop** (top right): the AI uses a lot of memory while running; stop it to free memory.
   Your chats and models are kept.
 - **Setup:** choose the model for each task, install or update engines (**Check for engine updates**), download,
   import or delete models (**Verify** re-checks a downloaded model's file).
-- **Settings:** data folders with their size (**Open** / **Delete all**), web search, context size, autostart.
+- **Settings:** data folders with their size (**Open** / **Delete all**), web search, theme (Gray, Dark or Light),
+  context size, autostart.
+- **Window:** Locruss draws its own top bar. Drag it to move the window, double-click it to maximise; the
+  minimise, maximise and close buttons are at its right end.
 
 ### Models for each task
 
@@ -95,9 +99,9 @@ Windows 10; the installer adds it only if it is missing.
 | **Editing images** | **🎨 Image** on, with a picture to change (unset = automatic: a downloaded model that can edit) |
 
 Each task shows the best model for your PC, with a button to use or download it. Usually only one model fits in
-memory, so when a chat needs a different one Lychnos loads it first (a few seconds to a minute) and says so in the
+memory, so when a chat needs a different one Locruss loads it first (a few seconds to a minute) and says so in the
 chat. When the model already loaded could answer too (for example a model that reads images, in a chat without
-images), Lychnos asks whether to switch or keep it, and remembers the answer for that chat until Lychnos is closed. The top bar always shows
+images), Locruss asks whether to switch or keep it, and remembers the answer for that chat until Locruss is closed. The top bar always shows
 which model is loaded. In **Setup → Models**, each model card says what it is best at, and the buttons above the list
 filter by task.
 
@@ -116,7 +120,7 @@ Up to 10 files per message: text and code files, PDF, Word (.docx), Excel (.xlsx
 - Documents are turned into text. A scanned PDF (pictures of pages, no text) is added as images instead, one per
   page, up to 10 pages; reading them needs a model that can see images. Black-and-white fax-style scans (CCITT) are read too; a few rarer scan formats
   (JBIG2, JPEG 2000) can't be converted: attach photos or screenshots of those pages.
-- Lychnos keeps only what it read, in the chat's own folder: images are resized and saved again (which removes
+- Locruss keeps only what it read, in the chat's own folder: images are resized and saved again (which removes
   hidden data such as a photo's location), documents are kept as text. Deleting the chat deletes them.
 - Files are **only read, never run**, by an isolated helper with no network and no access to your files (see
   *Security notes*). Text inside a file can still try to mislead the AI, so be careful with files from unknown
@@ -142,7 +146,7 @@ don't alter pictures of real people without their consent.
 Creating an image needs a lot of memory. If the chat model and the image model fit together (a graphics card with
 enough memory of its own), the chat model stays loaded; otherwise it is unloaded first (turning 🎨 Image off loads
 it again).
-Before each image Lychnos checks the memory that is free: if the full size doesn't fit it makes a smaller image
+Before each image Locruss checks the memory that is free: if the full size doesn't fit it makes a smaller image
 (and says so), and if even that doesn't fit it refuses rather than slow your PC down. Expect about 1–2 minutes per
 image on a built-in GPU, less with a graphics card, longer on CPU only. Each image model has its own license, shown
 in Setup.
@@ -155,7 +159,7 @@ Besides the built-in list, you can add almost any model published in **GGUF** fo
    **GGUF** (publishers such as *bartowski*, *unsloth* or *ggml-org* convert most popular models).
 2. Copy the page's link, e.g. `https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF`.
 3. **Setup → Models → Add another text model from Hugging Face**: paste it and click **Look up**.
-4. Lychnos lists the available sizes with how demanding each is for your PC and marks one **Recommended**
+4. Locruss lists the available sizes with how demanding each is for your PC and marks one **Recommended**
    (usually *Q4_K_M*, a good balance of quality and size; a higher-quality size when your PC runs it easily).
    Click **Add & download**.
 
@@ -165,16 +169,16 @@ resume, fingerprint verification, memory and context safeguards. **Remove** take
 Not supported yet: models that require logging in to Hugging Face (e.g. Meta's own Llama repositories; use a
 GGUF copy by another publisher instead).
 
-Very large models that are published split into several files are shown as "In N parts". Lychnos downloads the
+Very large models that are published split into several files are shown as "In N parts". Locruss downloads the
 parts, checks each one and joins them into one file with a tool from the AI engine, so an engine must be installed
 first. The joining tool runs in the Windows sandbox (no network, no access to your files). While joining, about twice
 the model's size is needed in free disk space; importing a split model from your disk first copies its parts into
-Lychnos's folder, so it needs about three times the size for a moment.
+Locruss's folder, so it needs about three times the size for a moment.
 
 **A model file you already have:** Setup → Models → **Add a model file from this PC** → **Choose a file…** and pick
-the `.gguf` file. Lychnos copies it into its own folder (your file is not changed, nothing goes online) and adds it
+the `.gguf` file. Locruss copies it into its own folder (your file is not changed, nothing goes online) and adds it
 to the list. For a model split into several files (`…-00001-of-00003.gguf`), keep all parts in one folder and
-choose any of them; joining needs an AI engine installed. The license of an imported file is not known to Lychnos:
+choose any of them; joining needs an AI engine installed. The license of an imported file is not known to Locruss:
 check where you got it.
 Each model has its own license, shown when you look it up.
 
@@ -189,14 +193,14 @@ API key) or **SearXNG** (your own search server, the most private option).
 
 ### Updating
 
-**Settings → Updates → Check for updates.** If a new version is available, click **Update now**: Lychnos
+**Settings → Updates → Check for updates.** If a new version is available, click **Update now**: Locruss
 downloads it from the official GitHub releases, verifies its digital signature (so a tampered file is
 rejected), installs it and restarts. Your chats, models and settings are kept.
-You can also let Lychnos check automatically at start-up (off by default).
+You can also let Locruss check automatically at start-up (off by default).
 
 ### Uninstall
 
-Windows Settings → Apps → Installed apps → **Lychnos** → Uninstall. The uninstaller **asks whether to also delete
+Windows Settings → Apps → Installed apps → **Locruss** → Uninstall. The uninstaller **asks whether to also delete
 your data** (chats, downloaded models, settings):
 - **Yes:** everything in your current data folder is deleted (chats, models, engines, settings, logs), plus the
   window's cache. A data folder you used earlier and then switched away from is left as it was.
@@ -204,15 +208,15 @@ your data** (chats, downloaded models, settings):
   reinstalling or upgrading** by running a newer installer.
 
 (Ticking the uninstaller's *Delete the application data* box also means "delete everything".)
-Updates from **Settings → Updates** never ask and never delete anything. Only folders and files Lychnos created
+Updates from **Settings → Updates** never ask and never delete anything. Only folders and files Locruss created
 are deleted; anything else you put in the data folder is left alone, and folders that are links to other places
 (e.g. a models folder shared with another app) are unlinked, never emptied.
 
-You can also do it from inside the app: **Settings → Remove Lychnos → Delete all data and uninstall**, or delete
+You can also do it from inside the app: **Settings → Remove Locruss → Delete all data and uninstall**, or delete
 only some data in **Settings → Your data** (**Delete all** next to chats, models, …).
 
-Closing Lychnos always stops the AI and frees its memory. This is enforced by Windows itself, so it also
-happens if Lychnos crashes or is ended from Task Manager.
+Closing Locruss always stops the AI and frees its memory. This is enforced by Windows itself, so it also
+happens if Locruss crashes or is ended from Task Manager.
 
 ---
 
@@ -224,7 +228,7 @@ happens if Lychnos crashes or is ended from Task Manager.
 - Files you give it, models, settings.
 - The AI runs locally; there is no account, no analytics, no telemetry, no "phone home".
 
-### When Lychnos uses the internet, and what is sent
+### When Locruss uses the internet, and what is sent
 
 | When | To whom | What they can see |
 |---|---|---|
@@ -232,11 +236,11 @@ happens if Lychnos crashes or is ended from Task Manager.
 | Downloading or adding a model (you click) | Hugging Face | Your IP address and which model you looked up or downloaded |
 | Web search, only when **🌐 Web** is on | The search provider (DuckDuckGo by default) | The **search words** the AI chose, and your IP address |
 | The AI opens a page, only when **🌐 Web** is on | That website | Your IP address and that you visited the page, like a normal browser visit |
-| Checking for updates (you click, or at start-up if you enabled it) | GitHub | Your IP address and that you checked for a Lychnos update |
-| Installing Lychnos, only if WebView2 is missing (rare: it's part of Windows 11) | Microsoft | A normal WebView2 download |
+| Checking for updates (you click, or at start-up if you enabled it) | GitHub | Your IP address and that you checked for a Locruss update |
+| Installing Locruss, only if WebView2 is missing (rare: it's part of Windows 11) | Microsoft | A normal WebView2 download |
 
-All of these requests (except page visits and WebView2) identify themselves as `Lychnos/<version>`, so GitHub,
-Hugging Face and the search provider can tell the request comes from Lychnos. Page visits use a normal browser
+All of these requests (except page visits and WebView2) identify themselves as `Locruss/<version>`, so GitHub,
+Hugging Face and the search provider can tell the request comes from Locruss. Page visits use a normal browser
 identification.
 
 Your conversation itself is not sent: the search provider only sees the short query the AI writes, and
@@ -247,7 +251,7 @@ Things to be aware of with web search on:
   reflect it. Turn web search off for sensitive conversations (it is off by default).
 - **The AI can only open pages from its search results or links you wrote.** A web page can't make it "visit" an
   address of its own choosing, which could otherwise be used to smuggle your conversation out inside a link.
-- **Web pages can contain misleading or manipulative text ("prompt injection").** Lychnos defends in layers:
+- **Web pages can contain misleading or manipulative text ("prompt injection").** Locruss defends in layers:
   - **The AI only sees what you would see.** Text hidden on the page (invisible styles, zero-size fonts,
     off-screen or `hidden` elements, comments) and invisible Unicode characters (zero-width characters,
     "ASCII smuggling", reversed-text controls) are removed before the AI reads the page.
@@ -268,23 +272,23 @@ Things to be aware of with web search on:
 ### Security notes
 
 - The AI engine only answers on `127.0.0.1` (this PC) on a random port; other computers cannot reach it.
-  Where the graphics driver allows, Lychnos runs it inside a Windows sandbox with no network at all: the engine
-  then opens no port itself, and Lychnos passes requests on to it. Otherwise it runs as before, listening on
-  that port itself. Once an engine has worked in the sandbox on your PC, Lychnos never runs it outside it
+  Where the graphics driver allows, Locruss runs it inside a Windows sandbox with no network at all: the engine
+  then opens no port itself, and Locruss passes requests on to it. Otherwise it runs as before, listening on
+  that port itself. Once an engine has worked in the sandbox on your PC, Locruss never runs it outside it
   again (it shows an error instead), until you install that engine again. Setup → AI engines says which, once the engine has been started.
-  It also requires a random access key that changes every time it starts and that only Lychnos knows, so
+  It also requires a random access key that changes every time it starts and that only Locruss knows, so
   other programs on the PC, or a website open in your browser, cannot use it.
 - Downloads use HTTPS from the official sources (GitHub releases of llama.cpp and stable-diffusion.cpp, Hugging
   Face), and every downloaded engine
   and model file is checked against the SHA-256 fingerprint the source publishes; a file without a published
   fingerprint is not used at all. A damaged or altered file is deleted. A model file you import from this PC has
-  no published fingerprint: Lychnos records its own when importing, so **Verify** can detect later changes.
+  no published fingerprint: Locruss records its own when importing, so **Verify** can detect later changes.
 - The AI engine's program files are kept in your data folder (`engines\`) and run from there. The default data
   folder is inside your user profile, which only you can access. If you choose a folder elsewhere (e.g. on
-  `D:\`), Lychnos locks it to your Windows account every time it starts, refuses a folder that another account
+  `D:\`), Locruss locks it to your Windows account every time it starts, refuses a folder that another account
   created, and only runs engine files your account owns, so other accounts on the PC can't read your chats or
   slip in their own program. Network folders are refused.
-- The first time an engine is run after Lychnos is opened, Lychnos checks that its files are still exactly as
+- The first time an engine is run after Locruss is opened, Locruss checks that its files are still exactly as
   they were installed, and refuses to run it if a program or library was changed or added (for engines installed
   or updated with 0.1.3 or later).
 - The engines ignore any `LLAMA_*` / `GGML_*` / `SD_*` settings made on the PC for other llama.cpp or
@@ -292,20 +296,20 @@ Things to be aware of with web search on:
   settings on the PC are not passed to them either.
 - **Attached files** (PDF, Word, Excel, PowerPoint, OpenDocument, images) are opened only by a separate helper running in a Windows sandbox
   (AppContainer) with no network, no access to your files and no permission to start programs, plus time and
-  memory limits. A malformed or hostile file can't reach your data or crash Lychnos. If the sandbox can't be
+  memory limits. A malformed or hostile file can't reach your data or crash Locruss. If the sandbox can't be
   created, these files are refused (plain text files still work). Document text is shown to the AI as untrusted,
   like web pages.
 - **Creating and editing images** runs the image engine as a separate program that makes one picture and exits: no
   network port, the description passed in a file (not on the command line), a memory limit, and it is ended by
-  Windows if Lychnos closes or crashes. The engine program (stable-diffusion.cpp) does contain optional features
+  Windows if Locruss closes or crashes. The engine program (stable-diffusion.cpp) does contain optional features
   that can go online (a model downloader and remote offloading); they only work when asked for with specific
-  options, Lychnos never passes those options (an automated test checks the exact list it does pass), and a watch
-  of the engine while creating and editing showed no network connections. On top of that, Lychnos runs the image
+  options, Locruss never passes those options (an automated test checks the exact list it does pass), and a watch
+  of the engine while creating and editing showed no network connections. On top of that, Locruss runs the image
   engine inside the same kind of Windows sandbox as the file reader (no network, and no access to your files
   beyond the engine, the image model and a temporary work folder) whenever the engine sees the same graphics
   devices in there as outside. Where it does not (this depends on the graphics driver), the engine runs as
   before, without the sandbox; the first line of `logs\image-engine.log` says which. A picture being edited is copied into a temporary work folder for the engine
-  (removed afterwards); only images Lychnos already stored in the chat (re-saved by the sandboxed helper) are used. Created images are saved again by the sandboxed helper, which drops the hidden text
+  (removed afterwards); only images Locruss already stored in the chat (re-saved by the sandboxed helper) are used. Created images are saved again by the sandboxed helper, which drops the hidden text
   (including your description) that the engine writes into the file.
 - Models are `.gguf` data files, not programs, and are checked before use. The built-in models are pinned to an
   exact version and fingerprint, and models you add from a link are pinned when you add them; a file you import
@@ -318,19 +322,36 @@ Things to be aware of with web search on:
 - Chats are stored as plain files in your data folder, readable by anyone who can log in to your Windows
   account. Use Windows' own protections (account password, BitLocker) as you would for any document. The same
   applies to a Brave Search API key, which is stored in `settings.json`.
-- App updates are signed: Lychnos only installs an update whose signature matches the key built into it.
+- App updates are signed: Locruss only installs an update whose signature matches the key built into it.
 
 If you ask a model where it runs, it may claim to be "in the cloud". Models guess from their training data;
 the answers are really computed on your PC.
 
 ---
 
+
+## Coming from Lychnos
+
+Locruss is the same app as Lychnos, under a new name and icon. Lychnos 0.1.3 offers it as an ordinary update
+(Settings → Updates; nothing updates on its own). At its first start Locruss asks before changing anything:
+
+- **Continue:** the Lychnos program is removed, your data folder is renamed from `LychnosData` to `LocrussData`
+  (renamed only: nothing is copied or deleted) and Lychnos's leftover settings are cleared. If a step can't be done,
+  for example because a file is open in another program, Locruss says which one and offers to try again; it works
+  normally in the meantime.
+- **Not now:** nothing is changed, and Locruss asks again at its next start.
+- **Go back to Lychnos:** your data is left (or put back) under Lychnos's name, Locruss is removed, and you carry on
+  with Lychnos 0.1.3. The same choice stays available later in **Settings → Updates → Go back to Lychnos**, and chats
+  written in Locruss are kept.
+
+Lychnos 0.1.3 is the last version under that name: fixes and new features arrive in Locruss only.
+
 ## Where your data is
 
 Everything is inside the data folder, one subfolder per type. Each can be opened or wiped from **Settings**.
 
 ```
-LychnosData\
+LocrussData\
   chats\      one folder per chat: chat.json (+ chat.md when exported), files\ (attachments and created images)
   images\     temporary work folders while an image is being created (removed afterwards)
   uploads\    attachments waiting to be sent
@@ -339,16 +360,16 @@ LychnosData\
   engines\    AI engine builds (llama.cpp, stable-diffusion.cpp)
   logs\       engine.log, image-engine.log: the engines' technical logs (stay on this PC)
   settings.json
-  .lychnos    marks this as Lychnos's data folder (nothing is ever deleted from an unmarked folder)
+  .locruss    marks this as Locruss's data folder (nothing is ever deleted from an unmarked folder)
 ```
 
 Outside it there is only:
-- `%APPDATA%\Lychnos\location.json`: where the data folder is.
-- `%LOCALAPPDATA%\com.lychnos.app\`: the window's own cache (WebView2).
+- `%APPDATA%\Locruss\location.json`: where the data folder is.
+- `%LOCALAPPDATA%\com.locruss.app\`: the window's own cache (WebView2).
 
 Both are removed when you choose to delete your data while uninstalling.
 
-The program itself is installed in `%LOCALAPPDATA%\Lychnos`. Data is deliberately kept in a separate folder
+The program itself is installed in `%LOCALAPPDATA%\Locruss`. Data is deliberately kept in a separate folder
 (the app refuses to use its own program folder), so uninstalling the program alone never deletes chats or
 models; the uninstaller asks first.
 
@@ -356,7 +377,7 @@ models; the uninstaller asks first.
 
 ## For developers
 
-This folder is the **source code**. People who just want to use Lychnos only need the installer, not this folder.
+This folder is the **source code**. People who just want to use Locruss only need the installer, not this folder.
 
 ### Status
 
@@ -379,11 +400,11 @@ cd src-tauri && cargo test --lib   # unit tests
 
 ### Seeing the first-run experience again
 
-Start Lychnos with `--first-run-preview` to see exactly what a new user sees (welcome screen, empty Setup)
+Start Locruss with `--first-run-preview` to see exactly what a new user sees (welcome screen, empty Setup)
 without touching your real setup:
 
 ```
-& "$env:LOCALAPPDATA\Lychnos\lychnos.exe" --first-run-preview     # installed app (PowerShell)
+& "$env:LOCALAPPDATA\Locruss\locruss.exe" --first-run-preview     # installed app (PowerShell)
 npm run dev -- -- --first-run-preview                               # development build
 ```
 
@@ -399,8 +420,9 @@ version, the update key, developing on another PC). In short: pushing code chang
 version tag builds a signed installer in the cloud as a draft release, and publishing it makes it available
 through **Settings → Updates**.
 
-The icon is drawn by `src-tauri/icons/draw-lantern.ps1`; regenerate with
-`.\src-tauri\icons\draw-lantern.ps1 -Out <full path>\src-tauri\icons\source.png` then `npx tauri icon src-tauri\icons\source.png`.
+The icon's source is `src-tauri/icons/source.png` (1024×1024); after changing it, regenerate the other sizes with
+`npx tauri icon src-tauri\icons\source.png` The window shows `ui/logo-dark.png` (grey) in the Gray and Dark themes and `ui/logo.png` (black) in the Light one
+(Settings → Preferences → Theme; Gray is the default).
 
 ### Project layout
 
@@ -426,11 +448,12 @@ src-tauri/
     images.rs          image models, memory plan and running the image engine
     web.rs             web search providers and page reading
     download.rs        resumable downloads with progress
-    paths.rs           data folder layout, .lychnos marker, safe deletion
+    paths.rs           data folder layout, .locruss marker, safe deletion
+    rebrand.rs         carrying an install over from the earlier name (Lychnos), and the way back
     settings.rs        settings.json
   resources/models.json  model catalog (edit to add models)
   resources/image_models.json  image model catalog
-  icons/draw-lantern.ps1 draws the app icon
+  icons/source.png     the app icon's source picture
   windows/hooks.nsh    uninstaller question: keep or delete the user's data
   tauri.conf.json      app config (incl. updater public key and release URL)
 scripts/build.mjs      local installer build (signs for updates when the key is present)
@@ -441,7 +464,7 @@ scripts/build.mjs      local installer build (signs for updates when the key is 
 
 ## License
 
-Lychnos is free software under the [MIT License](LICENSE): anyone may use, copy, modify and share it, including
+Locruss is free software under the [MIT License](LICENSE): anyone may use, copy, modify and share it, including
 commercially, as long as the copyright notice is kept. It comes with no warranty.
 
 It builds on open-source projects listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): Tauri, llama.cpp

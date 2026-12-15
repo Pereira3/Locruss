@@ -1,8 +1,8 @@
 {
-  "name": "lychnos",
+  "name": "locruss",
   "private": true,
   "version": "0.1.3",
-  "description": "Lychnos: a private AI assistant that runs entirely on your PC",
+  "description": "Locruss: a private AI assistant that runs entirely on your PC",
   "license": "MIT",
   "scripts": {
     "dev": "tauri dev",

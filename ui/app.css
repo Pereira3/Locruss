@@ -1,35 +1,61 @@
+/* Themes: Gray (the default), Dark and Light, chosen in Settings → Preferences. The colours are those of
+   the author's website: Gray is its default colour theme in dark mode (modeled on GitHub's dark theme),
+   Light is the same theme in light mode, and Dark is its "Black" theme. */
 :root {
-  --bg: #f6f7fb;
-  --panel: #ffffff;
-  --panel-2: #f0f2f7;
-  --text: #1b1f2a;
-  --muted: #6b7280;
-  --border: #e3e6ee;
-  --accent: #4f46e5;
-  --accent-2: #0ea5e9;
+  --bg: #0d1117;
+  --panel: #151b23;
+  --panel-2: #262c36;
+  --text: #f0f6fc;
+  --muted: #9198a1;
+  --border: #3d444d;
+  --accent: #656c76;
+  --accent-2: #9198a1;
   --accent-text: #ffffff;
-  --good: #16a34a;
-  --warn: #d97706;
-  --bad: #dc2626;
-  --user-bubble: #4f46e5;
-  --user-text: #ffffff;
-  --code-bg: #f3f4f8;
+  --link: #d1d7e0;
+  --good: #3fb950;
+  --warn: #d29922;
+  --bad: #f85149;
+  --user-bubble: #262c36;
+  --user-text: #f0f6fc;
+  --code-bg: #0d1117;
   --radius: 12px;
-  color-scheme: light;
+  --logo: url("logo-dark.png"); /* grey, on the dark backgrounds */
+  color-scheme: dark;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f1117;
-    --panel: #171a23;
-    --panel-2: #1f2330;
-    --text: #e6e8ef;
-    --muted: #9aa1b1;
-    --border: #2a2f3d;
-    --accent: #6366f1;
-    --code-bg: #11141c;
-    --user-bubble: #4f46e5;
-    color-scheme: dark;
-  }
+:root[data-theme="dark"] {
+  --bg: #000000;
+  --panel: #000000;
+  --panel-2: #404040;
+  --text: #ffffff;
+  --muted: #bfbfbf;
+  --border: #404040;
+  --accent: #7f7f7f;
+  --accent-2: #bfbfbf;
+  --accent-text: #000000;
+  --link: #bfbfbf;
+  --user-bubble: #404040;
+  --user-text: #ffffff;
+  --code-bg: #000000;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff;
+  --panel: #ffffff;
+  --panel-2: #eff2f5;
+  --text: #1f2328;
+  --muted: #59636e;
+  --border: #d1d9e0;
+  --accent: #59636e;
+  --accent-2: #59636e;
+  --accent-text: #ffffff;
+  --link: #59636e;
+  --good: #1a7f37;
+  --warn: #9a6700;
+  --bad: #d1242f;
+  --user-bubble: #eff2f5;
+  --user-text: #1f2328;
+  --code-bg: #eff2f5;
+  --logo: url("logo.png"); /* black, on the light background */
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -66,17 +92,17 @@ code { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; }
 .btn.danger { color: var(--bad); }
 .btn.small { padding: 4px 10px; font-size: 12.5px; }
 .btn.wide { width: 100%; }
-.btn.link { border: none; background: none; color: var(--accent); padding: 0; }
+.btn.link { border: none; background: none; color: var(--link); padding: 0; }
 .icon-btn { border: none; background: none; color: var(--muted); cursor: pointer; padding: 2px 5px; border-radius: 6px; font-size: 13px; }
 .icon-btn:hover { background: var(--panel-2); color: var(--text); }
 
 /* ---------- logo ---------- */
 .logo {
   width: 24px; height: 24px; border-radius: 6px;
-  background: url("logo.png") center / contain no-repeat;
+  background: var(--logo) center / contain no-repeat;
 }
 .logo.big { width: 72px; height: 72px; border-radius: 16px; margin: 0 auto; }
-.tagline { font-style: italic; color: #d97706; margin: 0 0 8px; }
+.tagline { color: var(--muted); margin: 0 0 8px; }
 
 /* ---------- first run ---------- */
 .screen { height: 100%; display: grid; place-items: center; padding: 16px; overflow: auto; }
@@ -95,9 +121,27 @@ code { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; }
 
 /* ---------- header ---------- */
 #app { height: 100%; display: flex; flex-direction: column; }
+/* ---------- the window's own top bar ---------- */
+/* One height for the bar and its window buttons, so everything in it sits on the same line. */
+:root { --bar-h: 52px; }
+.win-controls { position: fixed; top: 0; right: 0; z-index: 30; display: flex; height: var(--bar-h); }
+.win-controls button {
+  width: 46px; height: 100%; border: 0; background: none; color: var(--text); cursor: default;
+  display: grid; place-items: center; padding: 0;
+}
+.win-controls svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
+.win-controls button:hover { background: var(--panel-2); }
+.win-controls button:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+.win-controls #win-close:hover { background: #c42b1c; color: #fff; }
+/* Where the window can be dragged when the header isn't there (welcome screen) or is covered (a dialog). */
+#drag-strip { display: none; position: fixed; top: 0; left: 0; right: 138px; height: var(--bar-h); z-index: 29; }
+body:has(#app.hidden) #drag-strip, body:has(.modal:not(.hidden)) #drag-strip { display: block; }
+header, header [data-tauri-drag-region] { user-select: none; -webkit-user-select: none; }
+
 header {
   display: flex; align-items: center; gap: 20px;
-  padding: 8px 16px;
+  height: var(--bar-h); flex: none; box-sizing: border-box;
+  padding: 0 150px 0 16px; /* room on the right for the window buttons */
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
@@ -164,7 +208,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .md :not(pre) > code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
 .md table { border-collapse: collapse; }
 .md th, .md td { border: 1px solid var(--border); padding: 4px 8px; }
-.md a { color: var(--accent); }
+.md a { color: var(--link); }
 .code-buttons { position: absolute; top: 6px; right: 6px; display: flex; gap: 6px; }
 .code-buttons .btn { font-size: 11px; }
 .msg-meta { margin-top: 8px; color: var(--muted); font-size: 11px; }
@@ -199,11 +243,11 @@ details.reasoning .md { border-left: 2px solid var(--border); padding-left: 10px
   transition: background .15s, color .15s, border-color .15s;
 }
 .chip:hover { background: var(--panel-2); color: var(--text); }
+/* A mode that is switched on: filled with the text colour, so it stands out in every theme. */
 .chip.on {
-  color: var(--accent); border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600;
 }
-.chip.on:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.chip.on:hover { background: color-mix(in srgb, var(--text) 85%, var(--bg)); color: var(--bg); }
 .chip-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
 select.chip { padding: 0 8px; color: var(--text); background: var(--panel-2); }
 .send-btn { height: 34px; min-width: 76px; border-radius: 10px; flex-shrink: 0; }
@@ -228,17 +272,17 @@ select.chip { padding: 0 8px; color: var(--text); background: var(--panel-2); }
 .composer-hint { display: flex; align-items: flex-start; gap: 8px; margin: 8px max(16px, calc((100% - 820px) / 2)) 0; padding: 7px 8px 7px 12px;
   font-size: 12.5px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; }
 .composer-hint .text { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
-.composer-hint .mark::before { content: "ⓘ"; color: var(--accent); }
+.composer-hint .mark::before { content: "ⓘ"; color: var(--link); }
 .composer-hint.error { color: var(--text); border-color: var(--bad); }
 .composer-hint.error .mark::before { content: "⚠"; color: var(--bad); }
-.link-btn { background: none; border: none; padding: 6px 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12.5px; }
+.link-btn { background: none; border: none; padding: 6px 0; color: var(--link); cursor: pointer; font: inherit; font-size: 12.5px; }
 .link-btn:hover { text-decoration: underline; }
 .import-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .coding-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px max(16px, calc((100% - 820px) / 2)) 0;
   font-size: 12.5px; color: var(--muted); }
 .coding-line .sep { opacity: .6; }
 .coding-line .who { color: var(--text); }
-.coding-line button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; max-width: 100%;
+.coding-line button { font: inherit; color: var(--link); background: none; border: 0; padding: 0; cursor: pointer; max-width: 100%;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .coding-line button:hover, .coding-line button:focus-visible { text-decoration: underline; }
 .coding-line .proj { color: var(--text); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -290,7 +334,7 @@ select.chip { padding: 0 8px; color: var(--text); background: var(--panel-2); }
 .item .actions { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .item .bar { grid-column: 1 / -1; }
 .badge { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: var(--panel-2); color: var(--muted); }
-.badge.rec { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+.badge.rec { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--link); }
 .badge.on { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
 .badge.exp { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
 .fit { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
@@ -341,7 +385,7 @@ select { font: inherit; color: var(--text); background: var(--panel); border: 1p
 .tool.running summary::after { content: " …"; animation: pulse 1s infinite; }
 .tool ul { margin: 4px 0 4px 18px; padding: 0; }
 .tool li { margin: 2px 0; }
-.tool a { color: var(--accent); text-decoration: none; }
+.tool a { color: var(--link); text-decoration: none; }
 .tool a:hover { text-decoration: underline; }
 .tool .host { color: var(--muted); margin-left: 6px; }
 .row input[type="text"], .row input[type="password"] {
@@ -357,9 +401,14 @@ body:has(.preview-banner) .screen, body:has(.preview-banner) #app { height: calc
 /* ---------- modal & toast ---------- */
 .modal { position: fixed; inset: 0; background: rgb(0 0 0 / .4); display: grid; place-items: center; z-index: 10; padding: 16px; }
 .modal .card { max-width: 440px; width: 100%; }
+#modal { z-index: 12; } /* a question asked from another dialog shows above it */
 #modal-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rb-steps { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.rb-steps li { display: grid; grid-template-columns: 20px 1fr; gap: 6px; }
+.rb-steps .mark.ok { color: var(--good); } .rb-steps .mark.no { color: var(--bad); }
+.rb-steps small { display: block; overflow-wrap: anywhere; }
 .modal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-/* Messages from Lychnos: top right corner, clear of the conversation and the message box. */
+/* Messages from Locruss: top right corner, clear of the conversation and the message box. */
 .notices { position: fixed; top: 64px; right: 16px; z-index: 30; display: grid; gap: 8px; width: min(380px, calc(100% - 32px)); pointer-events: none; }
 .notice { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 10px 10px 10px 14px; border-radius: 10px;
   background: var(--panel); color: var(--text); border: 1px solid var(--border); border-left: 4px solid var(--accent);
@@ -374,9 +423,7 @@ body:has(.preview-banner) .screen, body:has(.preview-banner) #app { height: calc
 }
 
 /* Model roles (Setup) */
-.badge.role-badge { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
 .switching { color: var(--muted); font-style: italic; }
-h3.sub { font-size: 13.5px; margin: 14px 0 4px; }
 .image-progress { display: flex; flex-direction: column; gap: 8px; min-width: 260px; }
 .image-progress .track { height: 6px; border-radius: 99px; background: var(--panel-2); overflow: hidden; }
 .image-progress .fill { height: 100%; background: var(--accent); transition: width .3s; }
@@ -402,7 +449,7 @@ h3.sub { font-size: 13.5px; margin: 14px 0 4px; }
 .switch-ask .text { flex: 1; min-width: 200px; }
 .model-filter { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
 .task-tag { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 99px; cursor: help; }
-.task-tag.chat { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+.task-tag.chat { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--link); }
 .task-tag.coding { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
 .task-tag.vision { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
 .task-tag.image { background: color-mix(in srgb, var(--t-image) 15%, transparent); color: var(--t-image); }

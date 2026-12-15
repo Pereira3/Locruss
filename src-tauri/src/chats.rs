@@ -106,7 +106,7 @@ pub(crate) fn chat_dir(paths: &Paths, id: &str) -> Result<PathBuf> {
 pub fn images_in(paths: &Paths, chat_id: Option<&str>, attachment_ids: &[String]) -> Result<(bool, bool)> {
     let new = crate::attach::pending(paths, attachment_ids)?.iter().any(|a| a.kind == "image");
     let old = match chat_id {
-        // Images the user attached (not the ones Lychnos created, which the chat model doesn't need to see).
+        // Images the user attached (not the ones Locruss created, which the chat model doesn't need to see).
         Some(id) => load(paths, id)?.messages.iter().filter(|m| m.role == "user" && !m.image_request).flat_map(|m| &m.attachments).any(|a| a.kind == "image"),
         None => false,
     };
@@ -141,12 +141,12 @@ pub fn add_image_request(paths: &Paths, chat: Chat, prompt: &str, source: Option
     Ok(chat)
 }
 
-/// The created image, as Lychnos's answer.
+/// The created image, as Locruss's answer.
 pub fn add_created_image(paths: &Paths, chat: &mut Chat, text: String, model: &str, image: crate::attach::Attachment) -> Result<()> {
     add_reply(paths, chat, text, Some(model.into()), vec![image])
 }
 
-/// Creating an image failed or was stopped: says so as Lychnos's answer.
+/// Creating an image failed or was stopped: says so as Locruss's answer.
 pub fn add_image_failure(paths: &Paths, chat: &mut Chat, message: &str) -> Result<()> {
     add_reply(paths, chat, message.into(), None, vec![])
 }
@@ -392,8 +392,7 @@ fn project_prompt(folder: &str) -> String {
 
 fn system_prompt(web: bool, coding: bool, project: Option<&str>, read_a_project: bool) -> String {
     let base = format!(
-        "You are Lychnos, a helpful assistant (named after the lamp Diogenes carried in daylight, \
-         searching for an honest man). You run entirely on the user's own computer: their chats and files \
+        "You are Locruss, a helpful assistant. You run entirely on the user's own computer: their chats and files \
          are never sent to any company or cloud service. Today is {}. Answer in the user's language. \
          Use Markdown for formatting when it helps.",
         jiff::Zoned::now().strftime("%A, %d %B %Y")
@@ -760,7 +759,7 @@ async fn send_inner(
             .sum::<usize>()
             + text.chars().count()
             + crate::attach::document_chars(&new_files);
-        // Images Lychnos created, and pictures given for editing, are never sent to the chat model.
+        // Images Locruss created, and pictures given for editing, are never sent to the chat model.
         let images = chat.messages.iter().filter(|m| m.role == "user" && !m.image_request).flat_map(|m| &m.attachments).chain(&new_files).filter(|a| a.kind == "image").count();
         let need = crate::attach::estimate_tokens(text_chars, images) + 1500; // + instructions and room to answer
         if need > status.ctx_size as usize {
@@ -822,14 +821,14 @@ async fn send_inner(
         let content = if m.role == "user" && m.image_request {
             // Asked of the image model: the chat model only gets the words (never a picture given for editing).
             let what = if m.attachments.is_empty() { "create an image" } else { "edit a picture they gave" };
-            json!(format!("{}\n\n[Request to Lychnos's image model to {what}.]", m.content))
+            json!(format!("{}\n\n[Request to Locruss's image model to {what}.]", m.content))
         } else if m.attachments.is_empty() {
             json!(m.content)
         } else if m.role == "user" {
             crate::attach::model_content(paths, &chat.id, &m.content, &m.attachments, status.vision)?
         } else {
-            // An image Lychnos created: the chat model is only told about it.
-            json!(format!("{}\n\n[Lychnos created an image for the request above with an image model; it is shown to the user.]", m.content))
+            // An image Locruss created: the chat model is only told about it.
+            json!(format!("{}\n\n[Locruss created an image for the request above with an image model; it is shown to the user.]", m.content))
         };
         convo.push(json!({"role": m.role, "content": content}));
     }
@@ -895,7 +894,7 @@ async fn send_inner(
             let _ = channel.send(ChatEvent::Aside);
             project_room = project_room.saturating_sub(out.content.chars().count() + 300);
             convo.push(json!({"role": "assistant", "content": out.content}));
-            convo.push(json!({"role": "user", "content": "[Lychnos, not the user] That was written without looking at the project, so it is a guess and was not shown as the answer. Look first: call search_files, list_files or read_file now, then answer only from what they return."}));
+            convo.push(json!({"role": "user", "content": "[Locruss, not the user] That was written without looking at the project, so it is a guess and was not shown as the answer. Look first: call search_files, list_files or read_file now, then answer only from what they return."}));
             continue;
         } else {
             answer.push_str(&out.content);

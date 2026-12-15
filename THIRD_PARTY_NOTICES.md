@@ -1,6 +1,6 @@
 # Third-party notices
 
-Lychnos is built on open-source software. Thank you to their authors.
+Locruss is built on open-source software. Thank you to their authors.
 
 ## Bundled with the app
 
@@ -29,7 +29,7 @@ The license header of each bundled UI library is kept at the top of its file.
   Microsoft researchers (Hines et al., 2024, *Defending Against Indirect Prompt Injection Attacks With
   Spotlighting*).
 
-## Downloaded by the user at runtime (not distributed with Lychnos)
+## Downloaded by the user at runtime (not distributed with Locruss)
 
 | Component | Source | License |
 |---|---|---|
@@ -38,7 +38,7 @@ The license header of each bundled UI library is kept at the top of its file.
 | AI models (Qwen3, Qwen3-VL, Qwen3-Coder, Qwen2.5-Coder, Gemma 3, gpt-oss, Mistral Small, or any the user adds or imports) | Hugging Face | Each model has its own license, shown in the Setup tab. Notably, Gemma models are under Google's *Gemma Terms of Use*. |
 | Image models (Z-Image Turbo, FLUX.2 [klein] 4B, Stable Diffusion 1.5) | Hugging Face | Z-Image Turbo: Apache-2.0. FLUX.2 [klein] 4B by Black Forest Labs: Apache-2.0 (only the 4B model is used; the 9B model has a non-commercial license and is not offered), with its Qwen3-4B text encoder (Alibaba, Apache-2.0) and FLUX.2 VAE (Apache-2.0). Stable Diffusion 1.5: CreativeML OpenRAIL-M (with use restrictions). Shown in the Setup tab. |
 
-Model names are used only to identify the models. FLUX is a trademark of Black Forest Labs; Lychnos is not
+Model names are used only to identify the models. FLUX is a trademark of Black Forest Labs; Locruss is not
 affiliated with, sponsored or endorsed by Black Forest Labs, Alibaba, Google, OpenAI, Mistral AI, Stability AI or any
 other model publisher.
 

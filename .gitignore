@@ -23,4 +23,5 @@ Desktop.ini
 
 # AI models and app data (large, and private)
 *.gguf
+LocrussData/
 LychnosData/

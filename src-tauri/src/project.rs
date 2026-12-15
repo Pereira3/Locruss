@@ -85,7 +85,7 @@ pub fn tool_definitions() -> Value {
 
 /// Checks a folder chosen as a project and returns its real location. Refused: links, network
 /// folders, whole drives, system folders, the user's whole profile or its personal folders
-/// (Documents, Desktop, …) as such, and anything that holds or is inside Lychnos's own data.
+/// (Documents, Desktop, …) as such, and anything that holds or is inside Locruss's own data.
 pub fn check_root(paths: &Paths, dir: &Path) -> Result<PathBuf> {
     if !dir.is_absolute() {
         bail!("The project folder must be a full path.");
@@ -154,7 +154,7 @@ pub fn check_root(paths: &Paths, dir: &Path) -> Result<PathBuf> {
         if let Ok(own) = fs::canonicalize(&own) {
             let own = lower(&own);
             if me.starts_with(&own) || own.starts_with(&me) {
-                bail!("That folder holds Lychnos's own files or your chats. Choose another folder.");
+                bail!("That folder holds Locruss's own files or your chats. Choose another folder.");
             }
         }
     }
@@ -232,7 +232,7 @@ fn resolve(root: &Path, given: &str) -> Result<PathBuf> {
     // Checked on the real location, so another spelling of the name does not get past it.
     let inside = real.strip_prefix(root).unwrap_or(Path::new(""));
     if let Some(private) = inside.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).find(|c| PRIVATE_DIRS.contains(&c.as_str())) {
-        bail!("Lychnos does not look inside '{private}' folders: they hold sign-in details or Git's own data");
+        bail!("Locruss does not look inside '{private}' folders: they hold sign-in details or Git's own data");
     }
     Ok(real)
 }
@@ -256,7 +256,7 @@ fn too_little_room(room: usize) -> Result<usize> {
 fn text_of(path: &Path) -> Result<String> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if is_secret(&name) {
-        bail!("'{name}' looks like a file of passwords or keys: Lychnos does not read those");
+        bail!("'{name}' looks like a file of passwords or keys: Locruss does not read those");
     }
     let meta = fs::metadata(path)?;
     if !meta.is_file() {
@@ -277,7 +277,7 @@ fn text_of(path: &Path) -> Result<String> {
     // A private key under any name.
     let head = String::from_utf8_lossy(&bytes);
     if head.contains("-----BEGIN") && head.contains("PRIVATE KEY-----") {
-        bail!("'{name}' holds a private key: Lychnos does not read those");
+        bail!("'{name}' holds a private key: Locruss does not read those");
     }
     file.take(MAX_FILE_BYTES).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -591,12 +591,12 @@ mod tests {
     #[test]
     fn only_a_project_of_its_own_can_be_chosen() {
         let (base, root) = project();
-        let paths = Paths::new(base.join("LychnosData"));
+        let paths = Paths::new(base.join("LocrussData"));
         assert_eq!(check_root(&paths, &root).unwrap(), root);
         assert!(check_root(&paths, Path::new("relative/folder")).is_err());
         assert!(check_root(&paths, &root.join("README.md")).is_err());
         assert!(check_root(&paths, &root.join("missing")).is_err());
-        // Lychnos's own data, or a folder that holds it.
+        // Locruss's own data, or a folder that holds it.
         fs::create_dir_all(paths.root.join("chats")).unwrap();
         assert!(check_root(&paths, &paths.root).is_err());
         assert!(check_root(&paths, &paths.root.join("chats")).is_err());

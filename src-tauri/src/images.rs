@@ -184,7 +184,7 @@ pub fn recommend_editing(hw: &Hardware, build: Option<&Build>) -> Option<String>
 
 /// How demanding an image model is on this PC. The engine moves image models to the graphics card
 /// piece by piece, so they run well split between its memory and normal memory. If the full size is
-/// too much, the smaller size is judged (Lychnos makes smaller images when memory is short). On the
+/// too much, the smaller size is judged (Locruss makes smaller images when memory is short). On the
 /// processor alone images take minutes, so that is never better than "high".
 pub fn fit_for(m: &ImageModel, hw: &Hardware, build: Option<&Build>) -> (Fit, String) {
     let (f, note) = demand(m, hw, build);
@@ -270,12 +270,12 @@ pub fn delete(paths: &Paths, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Removes work folders left by an image that was being made when Lychnos closed.
+/// Removes work folders left by an image that was being made when Locruss closed.
 pub fn clear_work(paths: &Paths) {
     let Ok(entries) = std::fs::read_dir(paths.folder("images")) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        // Only real folders named by Lychnos (never following a link).
+        // Only real folders named by Locruss (never following a link).
         if name.starts_with("work-") && e.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
@@ -343,7 +343,7 @@ pub fn plan(m: &ImageModel, hw: &Hardware, build: Option<&Build>, available_ram_
 
 /// Removes `<lora:name:weight>` tags: in the description they would make the engine look for and
 /// load extra model files by name (descriptions copied from prompt-sharing sites often contain them).
-/// Only the model files Lychnos chose are ever loaded.
+/// Only the model files Locruss chose are ever loaded.
 pub fn without_engine_tags(prompt: &str) -> String {
     static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)<\s*lora\s*:[^>]*>").unwrap());
     let mut s = prompt.to_string();
@@ -374,7 +374,7 @@ pub fn size_like(long: u32, (w, h): (u32, u32)) -> (u32, u32) {
     if w >= h { (long, short(w, h)) } else { (short(h, w), long) }
 }
 
-/// Width and height of a PNG Lychnos stored, read from its header (the picture itself is not decoded
+/// Width and height of a PNG Locruss stored, read from its header (the picture itself is not decoded
 /// here: images are only decoded by the isolated file reader).
 pub fn png_size(path: &Path) -> Result<(u32, u32)> {
     use std::io::Read;
@@ -407,7 +407,7 @@ pub enum Progress {
 
 /// Everything the image engine is started with. It can also download models and use other computers
 /// (`--mode dgl --script … --autodl on`, `--rpc-servers`), but only when started with those options:
-/// Lychnos passes this fixed list and nothing else (see the test `only_known_options_reach_the_engine`).
+/// Locruss passes this fixed list and nothing else (see the test `only_known_options_reach_the_engine`).
 /// The description is in a file, so its words can never become options.
 fn engine_args(paths: &Paths, m: &ImageModel, plan: &Plan, work: &Path, reference: Option<&Path>) -> Result<Vec<std::ffi::OsString>> {
     let mut args: Vec<std::ffi::OsString> = Vec::new();
@@ -472,14 +472,14 @@ pub async fn generate(
     // Inside a Windows sandbox with no network whenever the engine works the same in there.
     let boxed = sandbox_works(paths, engine, work).await;
     if let (Err(why), true) = (&boxed, crate::engine::sandbox_proven(paths, &engine.id)) {
-        bail!("The image engine could not be started in the Windows sandbox this time ({why}), and Lychnos does not run it without one after it has worked in it. Try again; if it keeps happening, remove the image engine in Setup and install it again.");
+        bail!("The image engine could not be started in the Windows sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the image engine in Setup and install it again.");
     }
     if let Ok(mut last) = LAST_SANDBOX.lock() {
         *last = Some(boxed.clone());
     }
     {
         use std::io::Write;
-        let _ = writeln!(log, "[Lychnos] network block by Windows (sandbox): {}", match &boxed {
+        let _ = writeln!(log, "[Locruss] network block by Windows (sandbox): {}", match &boxed {
             Ok(()) => "on".to_string(),
             Err(why) => format!("off ({why})"),
         });
@@ -513,12 +513,12 @@ pub async fn generate(
         cmd.creation_flags(0x0800_0000); // no console window
         let mut child = cmd.spawn().context("cannot start the image engine")?;
         // Its own Windows job: caps its memory, and ends it whenever this job handle closes (Stop, an
-        // error, or Lychnos closing or crashing). Without the cap it is not run at all.
+        // error, or Locruss closing or crashing). Without the cap it is not run at all.
         let job = match child.raw_handle().map(|h| Job::limit(h, plan.memory_limit)) {
             Some(Ok(job)) => job,
             _ => {
                 let _ = child.kill().await;
-                bail!("Lychnos couldn't limit the image engine's memory on this PC, so it was not run");
+                bail!("Locruss couldn't limit the image engine's memory on this PC, so it was not run");
             }
         };
         let (o, e) = (child.stdout.take().context("no output from the image engine")?, child.stderr.take().context("no output from the image engine")?);
@@ -582,10 +582,10 @@ pub async fn generate(
     Ok(out)
 }
 
-/// How the last image was made while Lychnos has been open: in the sandbox, or why not.
+/// How the last image was made while Locruss has been open: in the sandbox, or why not.
 static LAST_SANDBOX: std::sync::Mutex<Option<std::result::Result<(), String>>> = std::sync::Mutex::new(None);
 
-/// For Setup: `None` until an image has been made since Lychnos was opened; then whether Windows
+/// For Setup: `None` until an image has been made since Locruss was opened; then whether Windows
 /// blocked the image engine from the network (`Ok`), or why it could not (`Err`).
 pub fn last_sandbox() -> Option<std::result::Result<(), String>> {
     LAST_SANDBOX.lock().ok().and_then(|l| l.clone())
@@ -628,7 +628,7 @@ fn engine_dir(paths: &Paths, engine: &Installed) -> PathBuf {
 
 /// Whether an engine (image or chat) can be run inside the Windows sandbox on this PC: it must start there
 /// and see exactly the graphics devices it sees outside (otherwise it would quietly work without the
-/// graphics card, many times slower). Found out once for each installed engine while Lychnos is open;
+/// graphics card, many times slower). Found out once for each installed engine while Locruss is open;
 /// the reason is given when it can't.
 pub(crate) async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path) -> std::result::Result<(), String> {
     static KNOWN: std::sync::Mutex<Vec<(String, std::result::Result<(), String>)>> = std::sync::Mutex::new(Vec::new());
@@ -951,7 +951,7 @@ mod tests {
 
     #[test]
     fn png_size_reads_only_the_header() {
-        let dir = std::env::temp_dir().join(format!("lychnos-png-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("locruss-png-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("a.png");
         let mut head = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
@@ -992,8 +992,8 @@ mod tests {
 
     #[test]
     fn only_known_options_reach_the_engine() {
-        // Privacy: the engine can go online only with options Lychnos never passes. Every option must
-        // be on this list, and every value must be Lychnos's own (a path in its folders, or a number).
+        // Privacy: the engine can go online only with options Locruss never passes. Every option must
+        // be on this list, and every value must be Locruss's own (a path in its folders, or a number).
         const ALLOWED: [&str; 15] = [
             "--model", "--diffusion-model", "--vae", "--llm", "--prompt-file", "--output", "--steps", "--cfg-scale",
             "--width", "--height", "--seed", "--lora-model-dir", "--embd-dir", "--ref-image", "--sampling-method",

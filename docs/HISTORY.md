@@ -15,6 +15,66 @@ because it records the design and security decisions behind each feature. Newest
 
 ## Not yet released (from 2026-12-15)
 
+### Renamed to Locruss (2026-12-15)
+
+The app was called Lychnos up to 0.1.3. Entries below use the new name throughout; where they say "Locruss"
+before this date, the app was Lychnos at the time.
+
+- **Name and icon:** Locruss ("Local Rust Harness"; "Harnust" was a working name for a few hours, never released); the icon is an atom with a gear at its centre: grey in the dark theme, black in the light
+  one, and grey on a dark tile as the app icon.
+  Program name, installer, app identifier (`com.locruss.app`), data folder (`LocrussData`), its mark (`.locruss`)
+  and the settings folder all use the new name.
+- **Themes:** Settings → Preferences → Theme offers Gray (the default), Dark and Light, with the colours of the
+  author's website (Gray = its default theme in dark mode, Light = the same in light mode, Dark = its "Black"
+  theme). The app no longer follows the Windows light/dark setting. The choice is kept in `settings.json` and by
+  the window (`ui/theme.js` applies it before the page is drawn). The logo is grey on Gray and Dark, black on Light.
+- **Own top bar:** the Windows title bar is hidden (`decorations: false`); the app's header is the bar, in the
+  theme's colours, with its own minimise / maximise / close buttons. Dragging and double-click-to-maximise are
+  Tauri's own (`data-tauri-drag-region`); a drag strip covers the welcome screen and open dialogs. The window gets
+  four window permissions for this (start dragging, toggle maximise, minimise, close) and nothing else.
+  Known limit: Windows 11's snap-layout menu does not appear when hovering the maximise button (Win+arrows and
+  dragging to a screen edge are Windows' own and unaffected).
+- **Carrying an install over** (`rebrand.rs`): Locruss finds Lychnos's data through Lychnos's own note of where it
+  is, and works from a folder that still has the old name and mark. A dialog at start ("Lychnos is now Locruss")
+  offers Continue / Not now / Go back to Lychnos. Continue removes the Lychnos program with its own uninstaller in
+  passive mode (every released Lychnos uninstaller keeps data in that mode), renames the data folder and its mark,
+  and removes Lychnos's note, window cache and sandbox profiles. Each step reports on its own and can be retried.
+- **Never merged, copied or deleted:** if a folder with the new name already exists next to the data, or a file is
+  held open, the rename is refused and everything stays as it was (tests cover both).
+- **Going back:** the dialog and Settings → Updates offer it. The data folder gets its old name and mark again,
+  Lychnos's note is rewritten, Locruss removes itself, and the Lychnos 0.1.3 download page is opened when Lychnos
+  is no longer installed.
+- **Review of the carry-over (one independent reviewer):** no high finding; three medium, fixed. The data folder
+  is renamed only after Lychnos is removed (Lychnos would otherwise start on an empty folder); once the folder is
+  renamed, Locruss's note and state point at it before anything else can fail; going back writes Lychnos's note
+  first and corrects it if the rename fails. Also: the old uninstaller is only run from a folder nobody else could
+  write to, `rebrand_leave` only acts after a go-back, and only the old file reader's own sandbox profiles are
+  removed. These fixes were tested but not reviewed again.
+- **Second review (whole uncommitted change):** one high finding, fixed: arriving as an update, the installer made
+  no shortcuts (it skips them in update mode), so removing Lychnos would have left no way to open the app. The
+  installer hook now creates a Start menu shortcut, and a desktop one if Lychnos had one. Also fixed: going back
+  restores Lychnos's note exactly when the rename fails; a failed note after the rename puts the folder's name
+  back; "Delete all data and uninstall" refuses a folder still under Lychnos's name; choosing an existing
+  `LychnosData` folder no longer nests a new one inside it; the Lychnos uninstaller is only run from inside the
+  user's profile; the saved theme is applied at start; two colours unreadable in the Light theme. The installer
+  was built with the new hook but not run. These fixes were tested but not reviewed again.
+- **Run for real (2026-12-15)** on a PC with Lychnos 0.1.2 installed and its data: the installer run the way
+  the updater runs it created the Start menu and desktop shortcuts and left Lychnos alone; **Continue** removed
+  Lychnos and its shortcuts, renamed the folder and mark, and removed the leftover settings; every chat file was
+  byte-identical afterwards and all models had the same names and sizes; **Go back to Lychnos** restored the
+  names and Lychnos's note and removed Locruss; a reinstalled Lychnos 0.1.2 found the data and opened the chat
+  with its images. Two things changed because of it: Continue now waits by itself while the AI is still loading
+  (at start it usually is), and the installer's shortcut step looks for the Lychnos program file, because
+  Lychnos's uninstaller leaves its registry entry behind.
+- **Third review (the fixes above only):** one medium finding, fixed: the question asked by *Go back to Lychnos*
+  inside the dialog was drawn underneath the dialog, so the button looked dead; it is now on top, and Continue
+  and Go back can no longer run at the same time. Two low ones, fixed: when the new place could not be recorded
+  and the name could not be put back, Locruss now works from where the data is; and at start, a note naming a
+  folder that is gone is followed to the same data under the app's other name next to it, so a rename cut short
+  never ends in an empty new folder.
+- **Uninstalling Locruss** only ever offers to delete a data folder carrying Locruss's own mark, so data that
+  Lychnos may still be using is never offered.
+
 ### Whole-app review (2026-12-15)
 One independent reviewer read the whole app for privacy leaks, injection, the sandboxes, downloads and data
 safety (not reached: the file parsers inside the sandboxed reader, parts of `images.rs`, `hardware.rs`,
@@ -56,7 +116,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
     `credentials.json`, `secrets.*` and similar), binary files, files over 2 MB.
   - Not accepted as a project folder: a whole drive, a network folder, a link, Windows and program folders, the
     user's profile and its personal folders as such (Documents, Desktop, Downloads…), anything under AppData,
-    and Lychnos's own data or program folder. The folder is checked again at every message.
+    and Locruss's own data or program folder. The folder is checked again at every message.
   - A search stops after 60 lines, 6,000 files or 12 seconds; one result is at most 8,000 characters, and the
     total per answer follows the context size.
 - **Against guessing** (found in the trial: the model answered without looking, invented names and then repeated
@@ -102,7 +162,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
 - **Guide tab** beside Chat / Setup / Settings, replacing the help panel in the chat: how data is treated, why
   there is a text engine and an image engine, how models and ratings work, how to use the app. The **?** button in
   the chat bar was removed. Its text is static (in `index.html`).
-- **Messages from Lychnos in the top right corner** (`toast` → `#notices`), no longer over the conversation: each
+- **Messages from Locruss in the top right corner** (`toast` → `#notices`), no longer over the conversation: each
   has a close button, errors stay until closed, others go after 5 seconds, at most four are shown, a repeated
   message replaces itself. Text only (`textContent`).
 - **The top bar shows everything that is running:** while an image is made it names the image model, and when
@@ -123,7 +183,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
   no new dependency: sheets as tab-separated rows (formula results, dates written as dates, numbers as Excel
   shows them), slides as text. Tested with files saved by Excel and PowerPoint themselves, also through the
   sandboxed helper.
-- **DuckDuckGo blocks:** searches are spaced 2.5 s apart, and after a block Lychnos sends it nothing for five
+- **DuckDuckGo blocks:** searches are spaced 2.5 s apart, and after a block Locruss sends it nothing for five
   minutes and says how long is left; the model is told not to search again in that answer. Still no fallback to
   another provider.
 - **Found while testing:** on a PC with security software that redirects some connections, the sandboxed helper
@@ -133,7 +193,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
 - **From the review of these changes** (one independent reviewer, 2026-12-09; no high finding, two medium, both
   in the import and fixed): a model imported from a file can no longer reach the download path (it has no
   repository, so "Download" could have asked Hugging Face for an empty repository name; now refused in the
-  backend and not offered in Setup); the joining tool is tied to Lychnos's lifetime like the engines. Low ones
+  backend and not offered in Setup); the joining tool is tied to Locruss's lifetime like the engines. Low ones
   fixed: the data folder can't be switched during an import; the Excel reader stops at its output limit inside a
   sheet, keeps Excel's own limits per cell and per row, shows dates before March 1900 correctly, leaves
   durations (`[h]:mm`) and very small numbers as stored, and says when a sheet or slide could not be read.
@@ -192,7 +252,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
   4-page PDF chosen the model listed only the words on those two pages.
 - Not done: web pages that need JavaScript (kept as a known limit, see ROADMAP).
 - **Reading an image, checked in the app (2026-12-14):** with Qwen3-VL 8B downloaded and set for "Reading
-  images", a pasted picture of an invoice made Lychnos switch to it, and it answered with the right invoice
+  images", a pasted picture of an invoice made Locruss switch to it, and it answered with the right invoice
   number and total (13 s). Development build, not the release build.
 - **Independent review of these four additions (2026-12-14):** no high finding and no security or privacy
   finding. Fixed: for a PDF with text, nothing else the helper left (page pictures, counts) is kept, so
@@ -230,7 +290,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
   file on the window is not covered by any automated check.
 - **Image engine in the Windows sandbox (2026-12-14).** The image engine now runs in an AppContainer with no
   capabilities (no network, by Windows), a memory cap and a single process, reading only its own folder, the
-  image model's folder and its work folder. Before the first image of a session Lychnos asks the engine to list
+  image model's folder and its work folder. Before the first image of a session Locruss asks the engine to list
   its graphics devices inside the sandbox and outside; only if both lists match is the sandbox used, otherwise
   the engine runs as before (the log's first line says which).
   - Checked in the app on this PC (Intel graphics, Vulkan): a create (Z-Image Turbo), an edit (FLUX.2 [klein]
@@ -259,7 +319,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
   with the `fax` library (MIT, no dependencies). Checked with a page encoded by the test itself, not with a
   file from a real scanner. JBIG2 stays unread.
 - **Pages that need JavaScript (2026-12-14):** a page that carries scripts and comes back with almost no text
-  is now reported to the AI as "builds its content with JavaScript, which Lychnos does not run", so it uses
+  is now reported to the AI as "builds its content with JavaScript, which Locruss does not run", so it uses
   another result. No site code is run. Covered by a test of the rule, not tried on a live site.
 - **Two loose ends of the image engine sandbox (2026-12-14):** Setup now says, under the image engine, whether
   the last image was made with Windows' network block on (or why not); and sandbox profiles left behind by a run
@@ -281,11 +341,11 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
 - **The two pending security items, applied (2026-12-14).**
   - **Chat engine in the Windows sandbox.** Like the image engine, the chat engine now runs in an AppContainer
     with no capabilities where it sees the same graphics devices as outside. A sandbox without network also
-    blocks a local port, so the engine listens on a socket file in its own work folder and Lychnos holds the
+    blocks a local port, so the engine listens on a socket file in its own work folder and Locruss holds the
     port on 127.0.0.1 itself, passing each connection on unchanged (the engine still asks for the key). Checked
     in the app: answers, Stop part-way, an answer after that, stop and start of the engine, an image made while
     the chat model was loaded; the engine process had no listening port, and none was left running after
-    Lychnos was killed. Setup shows whether it is on. Otherwise the engine starts as before.
+    Locruss was killed. Setup shows whether it is on. Otherwise the engine starts as before.
   - **File reader in a stricter sandbox.** The helper now runs as a "less privileged AppContainer" when it
     starts there (checked once per session; otherwise the ordinary sandbox as before). Shown locally, with
     nothing sent: in the ordinary sandbox the helper could make UDP and TCP sockets (Windows then blocks their
@@ -295,7 +355,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
   - **Review of both (2026-12-14):** no high and no security or privacy finding. Fixed from it: an engine that
     starts in the sandbox but does not get as far as answering was started once more the ordinary way (taken
     out again the same day, see the last review below); the sandboxed engine may read its own files and the model's
-    files only, not the whole models folder; each Lychnos window has its own socket folder; Stop no longer
+    files only, not the whole models folder; each Locruss window has its own socket folder; Stop no longer
     waits on a thread the app needs. Left: a failed sandbox check is repeated at each start.
   - **Release build, final code:** chat (answer, Stop part-way, engine stop and start), the real test files
     through the file dialog and an image, all with both sandboxes on; the engine process listened on no port.
@@ -316,7 +376,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
   - **Review of that last commit (2026-12-14).** One finding, fixed: the engine was still started outside
     the sandbox whenever the sandbox could not be set up, and a model file that took the sandboxed engine over
     might have arranged that for the next start (by locking its own work folder). Now: once an engine has run
-    in the sandbox since Lychnos was opened, it is never started outside it (an error is shown instead); every
+    in the sandbox since Locruss was opened, it is never started outside it (an error is shown instead); every
     start gets a new work folder; and a sandboxed program can no longer change who may use its work folder.
     The engine starts outside the sandbox only when the sandbox cannot be used before any model has run in it
     in that session (the device check fails, the paths are too long, or Windows refuses to set it up). Low
@@ -324,7 +384,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
     an older engine that cannot be read, and its check runs once per session.
   - **Review of the engines' sandbox as a whole (2026-12-14).** No way was found to force a start outside
     the sandbox on demand; four weaker points were found and closed. (1) The "never outside the sandbox again"
-    rule only lasted while Lychnos was open, and the image engine had none: it is now a note in the engine's
+    rule only lasted while Locruss was open, and the image engine had none: it is now a note in the engine's
     own folder (`sandbox.ok`, which a sandboxed engine can read but not write), written once the engine has
     worked in the sandbox, and it holds for both engines until the engine is installed again or updated. (2) A
     socket folder left by an earlier window with the same process number made the next start skip the sandbox:
@@ -356,10 +416,10 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
 - **Privacy of edited pictures:** only images already stored in the chat (re-saved by the sandboxed helper) are used;
   the engine gets a size-capped copy, read without following links, in its per-run work folder (deleted after, and at
   every start); its size is read from the PNG header (no decoding in the main process). The engine opens no port
-  and gets only the files Lychnos passes it. The chat model never sees edit requests' pictures.
+  and gets only the files Locruss passes it. The chat model never sees edit requests' pictures.
 - **Image engine and the network (checked 2026-12-06):** `sd-cli.exe` (master-1202-825c96f) links the Windows
   socket library and contains an optional model downloader and remote offloading (`--mode`/`--script`/`--autodl`,
-  `--rpc-servers`; it can read `HF_TOKEN` and proxy variables). None of it runs without those options. Lychnos
+  `--rpc-servers`; it can read `HF_TOKEN` and proxy variables). None of it runs without those options. Locruss
   builds the option list in one place (`images::engine_args`) and a test (`only_known_options_reach_the_engine`)
   allows only the known options and fails if any of the online ones appear. Both engines are now started through
   `server::keep_engine_private`, which also drops `HF_*` / `HUGGING_FACE*` tokens and proxy variables from their
@@ -382,7 +442,7 @@ safety (not reached: the file parsers inside the sandboxed reader, parts of `ima
 - **Licenses checked 2026-12-06** (Hugging Face API): FLUX.2-klein-4B, its GGUF conversion, the Qwen3-4B text
   encoder and the FLUX.2 VAE repository are all Apache-2.0 and ungated; the model card encourages (does not require)
   content filters for the 4B model. THIRD_PARTY_NOTICES names the model, the trademark and the user's responsibility.
-- **Fewer model switches:** when the loaded model could answer but another is set for the task, Lychnos asks
+- **Fewer model switches:** when the loaded model could answer but another is set for the task, Locruss asks
   "Switch / Keep" (remembered per chat); a necessary switch (an image for a model that can't see) stays automatic.
   The chat model stays loaded during image creation when both fit in the graphics card's memory.
 - **Chat:** the view no longer jumps while an answer arrives (it follows only when already at the bottom; a ↓
@@ -409,7 +469,7 @@ Two read-only reviews (backend; UI and docs): no high-severity findings. Fixed:
   that was never sent no longer applies to the next new chat.
 - **Scrolling:** opening "Thought process" or a sources list at the bottom no longer jumps to the end; pictures
   keep their size when a chat is drawn again, so a reader scrolled up keeps their place.
-- **Lychnos's own requests to its engine on 127.0.0.1 never use a proxy** set on the PC (`local_http`, `no_proxy`):
+- **Locruss's own requests to its engine on 127.0.0.1 never use a proxy** set on the PC (`local_http`, `no_proxy`):
   before, with `HTTP_PROXY` set and no `NO_PROXY`, chat requests could be sent through that proxy.
 - README colour legend corrected; wording of "too big" where it can also mean "very slow".
 Left as they are (low): the ↓ button, help panel and messages can overlap a tall message box with many attached
@@ -451,7 +511,7 @@ docs; three in the ratings and the image memory plan. Fixed in a follow-up commi
   read. Not applied: when the image model is deleted, its replacement is chosen by quality only, not by what this
   PC runs (rare: several image models on a PC with little memory; choose another in Setup).
 Left as they are (low): the context size shown as Auto in Settings doesn't count a vision add-on's memory (the
-check at start does); if Lychnos is killed while making an image, the work folder with the copy of the picture
+check at start does); if Locruss is killed while making an image, the work folder with the copy of the picture
 stays until the next start (it is cleared at every start); scrolling up by a few pixels while a fast answer
 streams can be pulled back to the bottom (as in 0.1.1).
 
@@ -472,7 +532,7 @@ high-severity issues. Fixed:
 - Graphics card too small for the image model (`--offload-to-cpu`): the model's files must also fit in the free
   normal memory, or the image is refused up front (before, it could fail only after loading).
 - `<lora:…>` tags are removed from image descriptions, and the engine's LoRA folder is the empty work folder, so
-  only the model files Lychnos chose are ever loaded.
+  only the model files Locruss chose are ever loaded.
 - Starting the chat model (Start, changing the chat model or engine) now holds the same "one at a time" lock as
   answers and images, so a chat model can't load while an image is planned against the same free memory.
   Changing the model during an answer no longer restarts the engine; the next message loads the right model.
@@ -536,7 +596,7 @@ a message fixed.
   resolved IP and on every redirect, no proxy, 3 MB cap); `read_page` limited to URLs from search results or the
   user's own messages (prevents exfiltrating the chat via crafted URLs); IDs from the UI validated (no path
   traversal); stricter Markdown sanitizing + CSP (`form-action`, `base-uri`, `object-src`, `frame-src`) + a
-  navigation guard; downloads fail closed without a published fingerprint; data folder marked with `.lychnos`
+  navigation guard; downloads fail closed without a published fingerprint; data folder marked with `.locruss`
   and never deleted from unless marked; leftover-engine cleanup only kills our own engine exe; GGUF header
   sanity limits; unique custom model IDs; single-instance app; CI actions pinned to commit SHAs.
 - ✅ Second independent review (2026-12-04) fixed: DuckDuckGo/SearXNG "!bang" redirect leak (searches never
@@ -548,10 +608,10 @@ a message fixed.
 - ✅ Prompt-injection hardening (inspired by moodle-obsidian-mcp's sanitizer): hidden HTML and invisible Unicode
   removed before the model reads web text; web text fenced with unguessable markers ("spotlighting"); remote
   media stripped from answers.
-- ✅ Dependency audit: `zip` upgraded (6 RustSec advisories, none reachable from Lychnos's use); `chrono`
+- ✅ Dependency audit: `zip` upgraded (6 RustSec advisories, none reachable from Locruss's use); `chrono`
   replaced by `jiff`. Remaining "unmaintained" notices are transitive (Tauri; zbus/zvariant are Linux-only).
 - ✅ Third independent review (2026-12-04) fixed: crash on deeply nested pages (depth limit + fast "nesting bomb"
-  cut, parsing off the async threads); uninstaller deletion moved into the app (`lychnos.exe --remove-data`,
+  cut, parsing off the async threads); uninstaller deletion moved into the app (`locruss.exe --remove-data`,
   never follows links at any depth; also removes the WebView2 cache); data folders outside the user profile
   restricted to the user (icacls), network folders refused; "choose No when upgrading" in the uninstall question;
   engine always located inside its own folder; `LLAMA_*`/`GGML_*` environment variables not passed to the engine,
@@ -574,7 +634,7 @@ a message fixed.
 - ✅ (0.1.1, shared PCs) When the data folder is outside the user profile, every file and folder of the engine is
   checked for its owner before starting (links inside refused, never followed), and so is the model file; the
   engine's own file search no longer follows links.
-- ✅ (0.1.1) Before the session key is sent, Lychnos checks that the program listening on the engine's port is the
+- ✅ (0.1.1) Before the session key is sent, Locruss checks that the program listening on the engine's port is the
   engine it started (Windows TCP table, owner process id), and again before every request to it (each step of an
   answer); `/health` is polled without the key. A watchdog reports
   when the engine stops on its own after "Ready" (crash, out of memory, ended from Task Manager).
@@ -598,12 +658,12 @@ a message fixed.
   check at start-up (off by default). Repository set, key in the `release` environment, v0.1.0 published
   (2026-12-04) and verified ("You have the latest version"). **Still to test:** a real update (v0.1.0 → v0.1.1)
   installed from inside the app.
-- ✅ Uninstall asks whether to delete the data (handled by `lychnos.exe --remove-data`).
+- ✅ Uninstall asks whether to delete the data (handled by `locruss.exe --remove-data`).
 - Code signing (otherwise Windows SmartScreen warns on first run).
 - Update check for engine builds (today: remove and reinstall the engine in Setup to get the latest llama.cpp).
 
 ### Web search follow-ups
-- **DuckDuckGo limits:** Lychnos reads DuckDuckGo's no-key HTML page. DuckDuckGo publishes no limits for it, but
+- **DuckDuckGo limits:** Locruss reads DuckDuckGo's no-key HTML page. DuckDuckGo publishes no limits for it, but
   many searches in a short time from one connection trigger a temporary "human check" (seen during testing after
   dozens of searches in a few minutes). Normal personal use is generally fine; heavy use can be blocked for a
   while, and the page could change or be blocked at any time since it isn't an official API.
@@ -626,7 +686,7 @@ a message fixed.
     Catalog: Qwen2.5-Coder 7B / 14B and Qwen3-Coder 30B-A3B (pinned), plus gpt-oss 20B.
   - **Reading images**: chats with images. Unset = the chat model if it can see images.
   - **Creating images**: messages sent with "🎨 Image" on (phase 3).
-- Before each message Lychnos picks the model (`model_for` in `lib.rs`): images (new or earlier in the chat) →
+- Before each message Locruss picks the model (`model_for` in `lib.rs`): images (new or earlier in the chat) →
   the image model; coding chat → the coding model; otherwise the chat model. If another model is loaded it is
   switched first (the full start path: same file checks and memory safeguard), and the chat shows
   "Loading … (the chat model)…". New images with no image model are refused with a pointer to Setup (the message
@@ -643,7 +703,7 @@ a message fixed.
   with `--list-devices`. Recommended the same way as the chat engine (`engine::recommend_image`).
 - `sd-cli` makes one image and exits: no server, no network port, no key. The description goes in a file
   (`--prompt-file`), not on the command line (which other programs can read). `SD_*`/`GGML_*`/`LLAMA_*` environment
-  variables are removed. The process is tied to Lychnos's lifetime (job object), Stop kills it.
+  variables are removed. The process is tied to Locruss's lifetime (job object), Stop kills it.
 - Models (`resources/image_models.json`), every file pinned (repository version + SHA-256), each file passed with a
   fixed option (`--model`, `--diffusion-model`, `--vae`, `--llm` only):
   - **Z-Image Turbo** (Apache-2.0): Q4_K diffusion model (leejet) + Qwen3 4B text encoder (unsloth, the same file as
@@ -674,7 +734,7 @@ a message fixed.
   small size (and the answer says so), otherwise a clear refusal. Graphics cards with too little memory of their own
   get `--offload-to-cpu`. The engine runs in its own Windows job: its own memory is capped at the free RAM (a safety
   net; mapped model files and shared GPU memory aren't counted by Windows here, which is why the check before
-  starting is the main protection), and the job ends it on Stop, errors, or Lychnos closing or crashing. Setup warns
+  starting is the main protection), and the job ends it on Stop, errors, or Locruss closing or crashing. Setup warns
   when no image model fits this PC, and turning on 🎨 Image warns when the chosen model is tight or too big.
 - Fixed while testing (chat engine, older bug): a stop during engine launch could leave an untracked
   `llama-server` running with the model loaded and the status stuck on "Loading". The start now keeps the engine
@@ -690,8 +750,8 @@ a message fixed.
 - **Only the processed result is kept**, in the chat's own folder (`chats/<chat>/files/`), so deleting a chat deletes
   its files: images are scaled to at most 1280 px and saved again as PNG (this drops hidden metadata such as a photo's
   GPS location); documents are kept as the text read from them. Clicking an attachment opens it in the PC's viewer.
-- **Isolation:** PDF, Word and image files are only opened by a separate helper process (`lychnos.exe
-  --lychnos-worker`), with a 120 s time limit and a 1.5 GB memory limit (Windows job), so a malformed or hostile file
+- **Isolation:** PDF, Word and image files are only opened by a separate helper process (`locruss.exe
+  --locruss-worker`), with a 120 s time limit and a 1.5 GB memory limit (Windows job), so a malformed or hostile file
   can't crash or hang the app. ✅ **Sandbox (2026-12-06, `sandbox.rs`):** the helper runs in a Windows AppContainer
   with no capabilities: no network, no access to the user's files (only read/run its own program file and use one
   temporary work folder, deleted afterwards; kept results are fresh copies without sandbox access), low integrity,
@@ -711,7 +771,7 @@ a message fixed.
   (`--mmproj`); its memory is counted at start. Gemma 3 12B and Mistral Small 3.2 gained image support; Qwen3-VL 8B
   and Qwen3-VL 30B-A3B were added. Models added from a Hugging Face link get the repository's add-on automatically.
   Already-downloaded models show **Add image support**. Verified 2026-12-06 with llama.cpp build 12977: a small vision
-  model read the text in an image processed by Lychnos, sent exactly as the app sends it.
+  model read the text in an image processed by Locruss, sent exactly as the app sends it.
 - **Limits and checks:** sending an image to a model that can't see is refused before anything is saved (the
   message and attachments are given back); a message whose attachments would not fit the context is refused with
   advice; scanned PDFs (pictures only) are refused with a hint to attach the pages as images.

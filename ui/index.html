@@ -3,20 +3,29 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Lychnos</title>
+  <title>Locruss</title>
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="app.css" />
   <script src="vendor/marked.js"></script>
   <script src="vendor/purify.min.js"></script>
 </head>
 <body>
+  <!-- Locruss draws its own top bar (the Windows one is hidden): these are its window buttons, and a strip
+       to drag the window by when the app's own header is not there or is covered by a dialog. -->
+  <div id="drag-strip" data-tauri-drag-region></div>
+  <div id="win-controls" class="win-controls">
+    <button id="win-min" type="button" aria-label="Minimise" title="Minimise"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10"/></svg></button>
+    <button id="win-max" type="button" aria-label="Maximise" title="Maximise"><svg viewBox="0 0 10 10" aria-hidden="true"><rect x=".5" y=".5" width="9" height="9"/></svg></button>
+    <button id="win-close" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+  </div>
   <!-- First run: choose where data is stored -->
   <div id="first-run" class="screen hidden">
     <div class="card welcome">
       <div class="logo big"></div>
-      <h1>Welcome to Lychnos</h1>
-      <p class="tagline" title="Latin: “Seek the truth”">Quaere verum.</p>
+      <h1>Welcome to Locruss</h1>
+      <p class="tagline">Local Rust Harness.</p>
       <p class="muted">Your private AI assistant.<br>Everything happens on this PC: chats, files and models never leave it.</p>
-      <h3>Where should Lychnos keep its data?</h3>
+      <h3>Where should Locruss keep its data?</h3>
       <p class="muted small">Chats, images, uploaded files, models and engines are stored in this folder, each in its own
         subfolder, so they are easy to find, back up or delete. Models are large (3–20 GB each).</p>
       <div class="path-row">
@@ -29,17 +38,17 @@
   </div>
 
   <div id="app" class="hidden">
-    <header>
-      <div class="brand"><div class="logo"></div><span>Lychnos</span></div>
-      <nav>
+    <header data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region><div class="logo" data-tauri-drag-region></div><span data-tauri-drag-region>Locruss</span></div>
+      <nav data-tauri-drag-region>
         <button data-view="chat" class="tab active">Chat</button>
         <button data-view="setup" class="tab">Setup</button>
         <button data-view="settings" class="tab">Settings</button>
         <button data-view="help" class="tab">Guide</button>
       </nav>
-      <div class="status">
-        <span id="status-dot" class="dot"></span>
-        <span id="status-text">…</span>
+      <div class="status" data-tauri-drag-region>
+        <span id="status-dot" class="dot" data-tauri-drag-region></span>
+        <span id="status-text" data-tauri-drag-region>…</span>
         <button id="power" class="btn small">Start</button>
       </div>
     </header>
@@ -66,14 +75,14 @@
           </div>
           <div id="composer-hint" class="composer-hint hidden"><span class="mark" aria-hidden="true"></span><span class="text"></span><button type="button" class="icon-btn" aria-label="Close this message" title="Close">✕</button></div>
           <div id="pending" class="pending hidden"></div>
-          <p id="pending-note" class="pending-note hidden">Attached files are only read, never run, and are opened in an isolated helper with no network or access to your files. Their content isn't checked by Lychnos: text inside a file can try to mislead the AI, so be careful with files from unknown sources.</p>
+          <p id="pending-note" class="pending-note hidden">Attached files are only read, never run, and are opened in an isolated helper with no network or access to your files. Their content isn't checked by Locruss: text inside a file can try to mislead the AI, so be careful with files from unknown sources.</p>
           <div id="coding-line" class="coding-line hidden"></div>
           <form id="composer">
             <div class="composer-box">
-              <textarea id="input" rows="1" placeholder="Ask Lychnos…  (Enter to send, Shift+Enter for a new line)"></textarea>
+              <textarea id="input" rows="1" placeholder="Ask Locruss…  (Enter to send, Shift+Enter for a new line)"></textarea>
               <div class="composer-bar">
                 <div class="composer-tools">
-                  <button id="attach" type="button" class="chip" title="Attach files or images (or drop them on the window, or paste an image).&#10;&#10;Attached files are only read, never run, and are opened in an isolated helper with no network or access to your files. Their content isn't checked by Lychnos: text inside a file can try to mislead the AI, so be careful with files from unknown sources.">📎 Attach</button>
+                  <button id="attach" type="button" class="chip" title="Attach files or images (or drop them on the window, or paste an image).&#10;&#10;Attached files are only read, never run, and are opened in an isolated helper with no network or access to your files. Their content isn't checked by Locruss: text inside a file can try to mislead the AI, so be careful with files from unknown sources.">📎 Attach</button>
                   <span class="chip-sep"></span>
                   <button id="code-toggle" type="button" class="chip" aria-pressed="false" title="Coding chat: answered by a coding model, and you can add a project folder for the AI to read. Click to turn on for this chat.">&lt;/&gt; Code</button>
                   <button id="image-toggle" type="button" class="chip" aria-pressed="false" title="Create or edit an image: your message is the description of the picture (or of the change). Click to turn on.">🎨 Image</button>
@@ -92,25 +101,25 @@
         <div class="page help">
           <div class="card">
             <h2>Your data stays on this PC</h2>
-            <p>Lychnos runs the AI on your own computer. Your chats, the files and pictures you give it, the answers
+            <p>Locruss runs the AI on your own computer. Your chats, the files and pictures you give it, the answers
               and the images it creates are stored and processed here, and are never sent anywhere. There is no
               account, no analytics and nothing running in the cloud.</p>
-            <p>Lychnos only uses the internet when you ask for it:</p>
+            <p>Locruss only uses the internet when you ask for it:</p>
             <ul>
               <li><b>Downloading</b> an engine or a model (from GitHub and Hugging Face): they see your internet
                 address and what you downloaded, nothing about your chats.</li>
               <li><b>🌐 Web</b>, when you turn it on for a chat: only the search words and the pages the AI opens leave
                 this PC. It is off by default.</li>
-              <li><b>Checking for updates</b> of Lychnos (Settings) or of the engines (Setup): only when you press
+              <li><b>Checking for updates</b> of Locruss (Settings) or of the engines (Setup): only when you press
                 the button, or at start-up if you turn that on in Settings (off by default).</li>
             </ul>
             <p class="muted small">Everything is kept in one folder (Settings shows where), so it is easy to back up or
-              delete. Closing Lychnos always stops the AI and frees its memory.</p>
+              delete. Closing Locruss always stops the AI and frees its memory.</p>
           </div>
           <div class="card">
             <h2>Engines: the programs that run the AI</h2>
             <p>A model is only a large data file. An <b>engine</b> is the program that loads it and does the work.
-              Lychnos uses two, because text and pictures are produced in different ways:</p>
+              Locruss uses two, because text and pictures are produced in different ways:</p>
             <dl>
               <dt>Text engine</dt>
               <dd>Runs the models that chat, write code and read images (llama.cpp). You need this one.</dd>
@@ -122,7 +131,7 @@
               processor alone). <b>Install recommended</b> in Setup picks the right one for this PC. <b>Check for
               engine updates</b> looks for newer versions when you press it. Engines are
               downloaded from their official pages and checked before use; they run only on this PC and are never
-              given access to the internet by Lychnos.</p>
+              given access to the internet by Locruss.</p>
           </div>
           <div class="card">
             <h2>Models: the AI itself</h2>
@@ -135,17 +144,17 @@
               <dt><span class="demand tooBig">Not recommended</span></dt><dd>Too big or too slow for this PC.</dd>
             </dl>
             <p>One model is marked <b>Recommended</b>: the best one this PC runs well. Before a model is loaded,
-              Lychnos also checks the memory that is free at that moment and refuses what would not fit, so the PC
+              Locruss also checks the memory that is free at that moment and refuses what would not fit, so the PC
               is not brought to a halt.</p>
             <p>Under <b>Models for each task</b> you choose which model does what: chatting, coding, reading images,
               creating images and editing images. Only one text model is loaded at a time; when another one is set
-              for a message, Lychnos loads it (and asks first when the loaded one could also answer).</p>
+              for a message, Locruss loads it (and asks first when the loaded one could also answer).</p>
             <p class="muted small">You can also add other models from a Hugging Face link, or from a model file
               already on this PC (Setup → Models). Each model has its
               own license, shown in Setup; what you make with it is your responsibility.</p>
           </div>
           <div class="card">
-            <h2>Using Lychnos</h2>
+            <h2>Using Locruss</h2>
             <p><b>First time:</b> in Setup, install the text engine, download a model, and press <b>Start</b> (top
               right). Then write in the Chat tab.</p>
             <p>The buttons under the message box:</p>
@@ -182,6 +191,8 @@
               the AI writes is ever sent or run on its own.</p>
             <p class="muted small">While an answer arrives the chat follows it; scroll up to stop following, and use the
               ↓ button to return. Tips and errors about the message bar appear right above it, other messages in the top right corner; errors stay until you close them.</p>
+            <p><b>Window and colours:</b> the bar at the top moves the window (drag it; double-click to maximise).
+              Settings → Preferences → Theme switches between Gray, Dark and Light.</p>
           </div>
         </div>
       </section>
@@ -200,7 +211,7 @@
           </div>
           <div class="card">
             <h2>AI engines</h2>
-            <p class="muted small">An engine is the program that runs AI models. Lychnos uses two, because text models and
+            <p class="muted small">An engine is the program that runs AI models. Locruss uses two, because text models and
               image models work in completely different ways.</p>
             <div class="engine-groups">
               <section class="engine-group text">
@@ -226,14 +237,14 @@
               <h3>Add another text model from Hugging Face</h3>
               <p class="muted small">Paste the link of a model in GGUF format, for example
                 <code>https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF</code>.
-                Lychnos lists the available sizes and how well each one fits this PC.</p>
+                Locruss lists the available sizes and how well each one fits this PC.</p>
               <form id="hf-form">
                 <input id="hf-link" type="text" placeholder="https://huggingface.co/owner/model-GGUF" spellcheck="false" autocomplete="off" />
                 <button id="hf-go" class="btn" type="submit">Look up</button>
               </form>
               <div id="hf-results"></div>
               <h3>Add a model file from this PC</h3>
-              <p class="muted small">If you already have a model in GGUF format (a <code>.gguf</code> file), Lychnos copies it into its
+              <p class="muted small">If you already have a model in GGUF format (a <code>.gguf</code> file), Locruss copies it into its
                 own folder and adds it to the list; your file is not changed and nothing goes online. A model split into several
                 files (<code>…-00001-of-00003.gguf</code>) is joined into one: keep all the parts in one folder and choose any of them.</p>
               <div class="import-row"><button id="import-model" class="btn" type="button">Choose a file…</button>
@@ -258,7 +269,7 @@
           </div>
           <div class="card">
             <h2>Your data</h2>
-            <p class="muted small">Everything Lychnos stores, by type. Deleting is permanent.</p>
+            <p class="muted small">Everything Locruss stores, by type. Deleting is permanent.</p>
             <div id="folders"></div>
           </div>
           <div class="card">
@@ -291,7 +302,7 @@
           <div class="card">
             <h2>Updates</h2>
             <div class="row">
-              <span>Lychnos <b id="app-version"></b> <span id="update-status" class="muted small"></span></span>
+              <span>Locruss <b id="app-version"></b> <span id="update-status" class="muted small"></span></span>
               <span><button id="update-check" class="btn small">Check for updates</button>
                 <button id="update-install" class="btn small primary hidden">Update now</button></span>
             </div>
@@ -303,9 +314,17 @@
             </label>
             <p class="muted small">Updates are downloaded from the official GitHub releases and their signature is verified
               before installing. Your chats, models and settings are kept.</p>
+            <div id="go-back-row" class="row hidden">
+              <span>Go back to Lychnos <span class="muted small">(the app's earlier name: your data is given back to it, nothing is lost)</span></span>
+              <button id="go-back" class="btn small">Go back…</button>
+            </div>
           </div>
           <div class="card">
             <h2>Preferences</h2>
+            <label class="row">
+              <span>Theme</span>
+              <select id="pref-theme"><option value="gray">Gray (default)</option><option value="dark">Dark</option><option value="light">Light</option></select>
+            </label>
             <label class="row">
               <span>Context size <span class="muted small">(how much of the conversation the model remembers; more uses more memory)</span></span>
               <select id="pref-ctx"><option value="0">Auto (recommended)</option></select>
@@ -317,8 +336,8 @@
             </label>
           </div>
           <div class="card">
-            <h2>Remove Lychnos</h2>
-            <p class="muted small">Deletes everything Lychnos stored on this PC (chats, models, AI engines, settings and logs)
+            <h2>Remove Locruss</h2>
+            <p class="muted small">Deletes everything Locruss stored on this PC (chats, models, AI engines, settings and logs)
               and then opens Windows' uninstaller for the program. This cannot be undone.
               To keep some chats, export them first (⤓ in the chat list).</p>
             <button id="uninstall-all" class="btn danger">Delete all data and uninstall…</button>
@@ -330,6 +349,18 @@
 
   <div id="modal" class="modal hidden"><div class="card"><p id="modal-text"></p>
     <div class="actions"><button id="modal-cancel" class="btn">Cancel</button><button id="modal-ok" class="btn danger">OK</button></div></div></div>
+  <div id="rebrand" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="rb-title"><div class="card">
+    <h2 id="rb-title">Lychnos is now Locruss</h2>
+    <p id="rb-text">The app has a new name and a new icon. Everything else is the same: your chats, models and
+      settings stay on this PC, exactly as they are.</p>
+    <p id="rb-sub" class="muted small">To finish the change, Locruss will remove the old Lychnos program, rename your data
+      folder (nothing is copied or deleted) and clear Lychnos's leftover settings. Close Lychnos first if it is open.</p>
+    <ul id="rb-steps" class="rb-steps hidden"></ul>
+    <div class="actions">
+      <button id="rb-back" class="btn">Go back to Lychnos</button>
+      <button id="rb-later" class="btn">Not now</button>
+      <button id="rb-go" class="btn primary">Continue</button>
+    </div></div></div>
   <div id="notices" class="notices" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>

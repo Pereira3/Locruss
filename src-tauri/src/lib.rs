@@ -11,6 +11,7 @@ mod import;
 mod models;
 mod paths;
 mod project;
+mod rebrand;
 mod server;
 mod settings;
 #[cfg(windows)]
@@ -47,7 +48,7 @@ pub struct AppState {
     hardware: Hardware,
     server: Server,
     http: reqwest::Client,
-    /// For talking to Lychnos's own engine on 127.0.0.1: never through a proxy set on the PC
+    /// For talking to Locruss's own engine on 127.0.0.1: never through a proxy set on the PC
     /// (chats must not pass through one).
     local_http: reqwest::Client,
     /// Running downloads/installs by task id, with their cancel flag.
@@ -149,13 +150,13 @@ async fn set_root(app: AppHandle, state: State<'_, AppState>, path: String) -> R
     if state.is_running("import") {
         return Err("Wait until the model file has been imported (or cancel it) first.".into());
     }
-    // Only the default folder, or the LychnosData folder inside one the user just picked in the
+    // Only the default folder, or the LocrussData folder inside one the user just picked in the
     // folder dialog (never an arbitrary path, e.g. a network share).
     let wanted = PathBuf::from(&path);
     let picked = state.picked_folder.lock().unwrap().clone();
     let same = |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
     let allowed = same(&wanted, &paths::default_root())
-        || picked.as_ref().is_some_and(|p| same(&wanted, p) || same(&wanted, &p.join("LychnosData")));
+        || picked.as_ref().is_some_and(|p| same(&wanted, p) || same(&wanted, &p.join("LocrussData")));
     if !allowed {
         return Err("Choose the data folder with the Change… button.".into());
     }
@@ -165,23 +166,198 @@ async fn set_root(app: AppHandle, state: State<'_, AppState>, path: String) -> R
     activate_root(&state, PathBuf::from(path)).map_err(err)
 }
 
+// ------------------------------------------------------------------ carried over from Lychnos
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RebrandInfo {
+    #[serde(flatten)]
+    status: rebrand::Status,
+    /// Something of Lychnos is still there: the window asks what to do.
+    pending: bool,
+    /// Carried over earlier: Settings offers the way back.
+    from_lychnos: bool,
+}
+
+#[tauri::command]
+fn rebrand_status(state: State<AppState>) -> RebrandInfo {
+    let root = state.paths().ok().map(|p| p.root);
+    // The first-run preview shows a brand-new PC and must never touch a real install.
+    let status = if paths::is_preview() { rebrand::Status::default() } else { rebrand::status(root.as_deref()) };
+    RebrandInfo { pending: status.pending(), from_lychnos: state.settings.lock().unwrap().from_lychnos, status }
+}
+
+#[derive(Serialize)]
+struct RebrandStep {
+    label: &'static str,
+    ok: bool,
+    detail: String,
+}
+
+fn quiet_for_rebrand(state: &AppState) -> Res<()> {
+    not_while_generating(state)?;
+    if paths::is_preview() {
+        return Err("Not available in the first-run preview.".into());
+    }
+    if !state.tasks.lock().unwrap().is_empty() {
+        return Err("Wait until the running download or import has finished (or cancel it) first.".into());
+    }
+    Ok(())
+}
+
+/// "Continue" in the "Lychnos is now Locruss" dialog. Each step can fail on its own (a file open in
+/// another program, Lychnos still running) and be tried again; Locruss works meanwhile.
+#[tauri::command]
+async fn rebrand_apply(app: AppHandle, state: State<'_, AppState>) -> Res<Vec<RebrandStep>> {
+    let _turn = RebrandTurn::take()?;
+    quiet_for_rebrand(&state)?;
+    let old = state.paths()?;
+    state.server.stop(&app, &old).await;
+    let before = rebrand::status(Some(&old.root));
+    let mut steps = Vec::new();
+
+    let program = tauri::async_runtime::spawn_blocking(rebrand::remove_old_program).await.map_err(|e| e.to_string())?;
+    steps.push(RebrandStep {
+        label: "The Lychnos program is removed",
+        ok: program.is_ok(),
+        detail: program.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default(),
+    });
+
+    // Only once Lychnos is gone: while it is installed it still needs the folder under its own name.
+    let data = if program.is_ok() {
+        rebrand::rename_data(&old.root).and_then(|root| {
+            // From here the data is at `root`: Locruss's note must say so before anything else. If it
+            // can't be written, the folder gets its name back and the step counts as not done.
+            if let Err(e) = paths::save_root(&root) {
+                // Only the mark changed: the folder is where every note says; the next try finishes it.
+                if root == old.root {
+                    return Err(e.context("could not record where the data is"));
+                }
+                if rebrand::restore_data_name(&root).is_ok() {
+                    return Err(e.context("could not record where the data is, so the folder kept its name"));
+                }
+                // The name could not be put back either: the data is at `root`, so Locruss works from
+                // there now, and at its next start finds it next to the folder the notes name.
+                *state.paths.write().unwrap() = Some(Paths::new(root.clone()));
+                if let Err(e) = activate_root(&state, root.clone()) {
+                    eprintln!("after the rename: {e:#}");
+                }
+                return Err(e.context(format!("your data is now in {} but that could not be recorded; try again", root.display())));
+            }
+            *state.paths.write().unwrap() = Some(Paths::new(root.clone()));
+            if let Err(e) = activate_root(&state, root.clone()) {
+                eprintln!("after the rename: {e:#}");
+            }
+            Ok(root)
+        })
+    } else {
+        Err(anyhow::anyhow!("Waiting for the step above."))
+    };
+    steps.push(RebrandStep {
+        label: "Your data folder is renamed (nothing is copied or deleted)",
+        ok: data.is_ok(),
+        detail: match &data {
+            Ok(root) => root.display().to_string(),
+            Err(e) => format!("{e:#}"),
+        },
+    });
+
+    // Lychnos's own notes go last, and only once Lychnos itself is gone and no longer needs them.
+    let settings = if steps.iter().all(|s| s.ok) {
+        rebrand::remove_old_settings().map_err(|e| format!("{e:#}"))
+    } else {
+        Err("Waiting for the steps above.".to_string())
+    };
+    steps.push(RebrandStep { label: "Lychnos's leftover settings are removed", ok: settings.is_ok(), detail: settings.err().unwrap_or_default() });
+
+    if before.pending() {
+        let _ = state.update_settings(|s| s.from_lychnos = true);
+    }
+    Ok(steps)
+}
+
+/// "Go back to Lychnos": the data folder gets Lychnos's name and mark again, and Lychnos's note of
+/// where it is. Returns what the user should do next; `rebrand_leave` then closes Locruss.
+#[tauri::command]
+async fn rebrand_go_back(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let _turn = RebrandTurn::take()?;
+    quiet_for_rebrand(&state)?;
+    let old = state.paths()?;
+    state.server.stop(&app, &old).await;
+    let went = rebrand::go_back(&old.root).map_err(|e| format!("{e:#}"))?;
+    *state.paths.write().unwrap() = None; // nothing more is written to the data from here
+    WENT_BACK.store(true, std::sync::atomic::Ordering::Relaxed);
+    let place = went.root.display();
+    Ok(if went.old_program {
+        format!("Your data is back under Lychnos's name ({place}). Lychnos is still installed: open it from the Start menu. Locruss will now close and be removed.")
+    } else {
+        let _ = app.opener().open_url(LYCHNOS_DOWNLOAD, None::<&str>);
+        format!(
+            "Your data is back under Lychnos's name ({place}). The download page of Lychnos 0.1.3 has been opened in your browser: \
+             install it and all your chats, models and settings will be there. Locruss will now close and be removed."
+        )
+    })
+}
+
+/// Set by `rebrand_go_back`: only then may `rebrand_leave` remove Locruss.
+static WENT_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// "Continue" and "Go back" rename the same folder in opposite directions: only one at a time.
+static REBRAND_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct RebrandTurn;
+impl RebrandTurn {
+    fn take() -> Res<Self> {
+        if REBRAND_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err("Locruss is already working on this. Wait until it has finished.".into());
+        }
+        Ok(RebrandTurn)
+    }
+}
+impl Drop for RebrandTurn {
+    fn drop(&mut self) {
+        REBRAND_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The last Lychnos release.
+const LYCHNOS_DOWNLOAD: &str = "https://github.com/Pereira3/Locruss/releases/tag/v0.1.3";
+
+/// After `rebrand_go_back`: removes Locruss the quiet way (its uninstaller keeps data in that mode,
+/// and finds none of its own anyway) and closes the window.
+#[tauri::command]
+fn rebrand_leave(app: AppHandle) {
+    if !WENT_BACK.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if !paths::is_preview() && !cfg!(debug_assertions) {
+        if let Some(un) = paths::program_dir().map(|d| d.join("uninstall.exe")).filter(|u| u.is_file()) {
+            let _ = std::process::Command::new(un).arg("/P").current_dir(std::env::temp_dir()).spawn();
+        }
+    }
+    app.exit(0);
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RemoveResult {
-    /// The data folder still exists because it contains files Lychnos didn't create.
+    /// The data folder still exists because it contains files Locruss didn't create.
     folder_kept: Option<String>,
-    /// Windows' uninstaller was opened (Lychnos closes right after).
+    /// Windows' uninstaller was opened (Locruss closes right after).
     uninstaller_started: bool,
 }
 
-/// "Delete all data and uninstall": stops the AI, deletes everything Lychnos stored, then opens
+/// "Delete all data and uninstall": stops the AI, deletes everything Locruss stored, then opens
 /// the Windows uninstaller for the program and closes the app.
 #[tauri::command]
 async fn uninstall_everything(app: AppHandle, state: State<'_, AppState>) -> Res<RemoveResult> {
     if paths::is_preview() {
         return Err("Not available in first-run preview mode.".into());
     }
-    if !native_confirm(&app, "Delete everything?", "Permanently delete ALL your Lychnos chats, downloaded models, AI engines and settings, then uninstall Lychnos? This cannot be undone.", "Delete everything") {
+    // Data still under Lychnos's name may still be Lychnos's to use: never deleted from here.
+    if !paths::is_locruss_data_folder(&state.paths()?.root) {
+        return Err("Your data folder still has Lychnos's name. Restart Locruss and choose Continue (or Go back to Lychnos) first.".into());
+    }
+    if !native_confirm(&app, "Delete everything?", "Permanently delete ALL your Locruss chats, downloaded models, AI engines and settings, then uninstall Locruss? This cannot be undone.", "Delete everything") {
         return Err("Cancelled".into());
     }
     for flag in state.tasks.lock().unwrap().values() {
@@ -408,7 +584,7 @@ async fn add_custom_model(state: State<'_, AppState>, repo: String, path: String
     let model = hf::to_model(&found.repo, found.revision.as_deref(), found.license.as_deref(), file, found.mmproj.clone());
     // Never "added" yet invisible: a model whose ID the list would not accept is refused here.
     if !models::valid_id(&model.id) {
-        return Err("This model's name is too long for Lychnos to add.".into());
+        return Err("This model's name is too long for Locruss to add.".into());
     }
     models::save_custom(&paths, &model).map_err(err)?;
     Ok(model.id)
@@ -428,15 +604,15 @@ fn join_tool(state: &AppState, paths: &Paths) -> Res<PathBuf> {
     }
     if !paths::inside_user_profile(&paths.root) {
         paths::require_tree_owned_by_me(&engine.bin_dir)
-            .map_err(|e| format!("Lychnos won't run the AI engine's tool: {e:#}. Remove the engine in Setup and install it again."))?;
+            .map_err(|e| format!("Locruss won't run the AI engine's tool: {e:#}. Remove the engine in Setup and install it again."))?;
     }
     engine::check_unchanged(paths, &engine)
-        .map_err(|e| format!("Lychnos won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
+        .map_err(|e| format!("Locruss won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
     Ok(tool)
 }
 
 /// Adds a text model from a `.gguf` file that is already on this PC (downloaded elsewhere, or used
-/// with another program). The file is chosen in a dialog shown by Lychnos, never named by the page,
+/// with another program). The file is chosen in a dialog shown by Locruss, never named by the page,
 /// and is copied into the data folder, where it is treated like a downloaded model; the original is
 /// not changed. A model split into several files is joined into one. Nothing goes online.
 /// Returns the new model's ID, or nothing if the dialog was closed.
@@ -448,7 +624,7 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
     let Some(src) = chosen else { return Ok(None) };
     let pick = import::picked(&src).map_err(err)?;
     if pick.parts.iter().any(|p| p.starts_with(paths.models())) {
-        return Err("That file is already in Lychnos's own models folder.".into());
+        return Err("That file is already in Locruss's own models folder.".into());
     }
     if models::find(&paths, &pick.id).is_some() || models::is_installed(&paths, &pick.id) {
         return Err(format!("A model named “{}” is already in the list. Delete it there first to import it again.", pick.name));
@@ -458,7 +634,7 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
     let info = tokio::task::spawn_blocking(move || gguf::read(&first))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("That file is not a text model Lychnos can load: {e:#}"))?;
+        .map_err(|e| format!("That file is not a text model Locruss can load: {e:#}"))?;
     // A split model is joined with a tool that comes with the chat engine.
     let tool = if pick.parts.len() > 1 { Some(join_tool(&state, &paths)?) } else { None };
 
@@ -472,7 +648,7 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
         let _ = std::fs::remove_file(&part);
         match &tool {
             Some(tool) => {
-                // The joining tool runs in the sandbox, which is only let into a folder of Lychnos's
+                // The joining tool runs in the sandbox, which is only let into a folder of Locruss's
                 // own: the parts are copied there first (and removed afterwards).
                 if let Some(free) = download::free_space(&paths.models()) {
                     let needed = pick.bytes.saturating_mul(2).saturating_add(1 << 30);
@@ -648,7 +824,7 @@ fn native_confirm(app: &AppHandle, title: &str, text: &str, ok: &str) -> bool {
     use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
     let mut dialog = app.dialog().message(text).title(title);
     if let Some(window) = app.get_webview_window("main") {
-        dialog = dialog.parent(&window); // in front of Lychnos, not hidden behind it
+        dialog = dialog.parent(&window); // in front of Locruss, not hidden behind it
     }
     dialog
         .kind(MessageDialogKind::Warning)
@@ -763,8 +939,8 @@ fn image_file_name(prompt: &str) -> String {
 /// Creates an image from a description with the image model (Setup → "Creating images"), or changes
 /// an image (`source`: an image attached to this message; `edit_image`: an image already in this chat)
 /// with the model for editing images. Everything stays on this PC: the image engine is a local program
-/// that opens no network port and is only given files Lychnos chose (model files, the description, and
-/// for an edit a copy of a picture Lychnos stored). Where the graphics driver allows, it runs in the same
+/// that opens no network port and is only given files Locruss chose (model files, the description, and
+/// for an edit a copy of a picture Locruss stored). Where the graphics driver allows, it runs in the same
 /// kind of Windows sandbox as the attachment reader (see `images::generate`).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -818,12 +994,12 @@ async fn create_image(
     };
     if !paths::inside_user_profile(&paths.root) {
         paths::require_tree_owned_by_me(&engine.bin_dir)
-            .map_err(|e| format!("Lychnos won't run the image engine: {e:#}. Remove it in Setup and install it again."))?;
+            .map_err(|e| format!("Locruss won't run the image engine: {e:#}. Remove it in Setup and install it again."))?;
         paths::require_tree_owned_by_me(&paths.models().join("images").join(&model.id))
-            .map_err(|e| format!("Lychnos won't load this image model: {e:#}. Delete it in Setup and download it again."))?;
+            .map_err(|e| format!("Locruss won't load this image model: {e:#}. Delete it in Setup and download it again."))?;
     }
     engine::check_unchanged(&paths, &engine)
-        .map_err(|e| format!("Lychnos won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
+        .map_err(|e| format!("Locruss won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
     // The picture to change must be an image: one attached now, or one already in this chat.
     if let Some(id) = &source {
         let list = attach::pending(&paths, std::slice::from_ref(id)).map_err(err)?;
@@ -894,7 +1070,7 @@ async fn create_image(
             }
         };
         let _ = on_event.send(chats::ChatEvent::Started { chat_id: chat.id.clone(), title: chat.title.clone() });
-        // Only one image is made at a time: anything left by one that was cut short (Lychnos closed or
+        // Only one image is made at a time: anything left by one that was cut short (Locruss closed or
         // killed meanwhile) goes now, not only at the next start.
         images::clear_work(&paths);
         let work = paths.folder("images").join(format!("work-{}", attach::new_id().map_err(err)?));
@@ -1168,10 +1344,10 @@ async fn start_model(app: &AppHandle, state: &AppState, model_id: String) -> Res
     // put there).
     if !paths::inside_user_profile(&paths.root) {
         paths::require_tree_owned_by_me(&engine.bin_dir)
-            .map_err(|e| format!("Lychnos won't run the AI engine: {e:#}. Remove the engine in Setup and install it again."))?;
+            .map_err(|e| format!("Locruss won't run the AI engine: {e:#}. Remove the engine in Setup and install it again."))?;
     }
     engine::check_unchanged(&paths, &engine)
-        .map_err(|e| format!("Lychnos won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
+        .map_err(|e| format!("Locruss won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
     if !models::is_installed(&paths, &model_id) {
         return Err("The selected model is not downloaded yet.".into());
     }
@@ -1184,7 +1360,7 @@ async fn start_model(app: &AppHandle, state: &AppState, model_id: String) -> Res
         // A model file planted by another account could target the engine's file reader.
         for f in std::iter::once(&model_path).chain(mmproj.as_ref()) {
             (if paths::is_link(f) { Err(anyhow::anyhow!("the model file is a link")) } else { paths::require_owned_by_me(f) })
-                .map_err(|e| format!("Lychnos won't load this model: {e:#}. Delete it in Setup and download it again."))?;
+                .map_err(|e| format!("Locruss won't load this model: {e:#}. Delete it in Setup and download it again."))?;
         }
     }
 
@@ -1298,11 +1474,6 @@ async fn stop_engine(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     Ok(())
 }
 
-#[tauri::command]
-fn engine_status(state: State<AppState>) -> server::Status {
-    state.server.status()
-}
-
 // ------------------------------------------------------------------ chats
 
 #[tauri::command]
@@ -1355,7 +1526,7 @@ async fn pick_project(app: AppHandle, state: State<'_, AppState>, chat_id: Optio
         return Err(PROJECT_NEEDS_CODER.into());
     }
     // Test builds only: the folder without the dialog.
-    let preset = if cfg!(debug_assertions) { std::env::var_os("LYCHNOS_TEST_PROJECT").map(PathBuf::from) } else { None };
+    let preset = if cfg!(debug_assertions) { std::env::var_os("LOCRUSS_TEST_PROJECT").map(PathBuf::from) } else { None };
     let picked = match preset {
         Some(folder) => folder,
         None => match app.dialog().file().set_title("Choose the project's folder").blocking_pick_folder().and_then(|p| p.into_path().ok()) {
@@ -1743,6 +1914,14 @@ fn save_preferences(state: State<AppState>, ctx_size: u32, auto_start: bool, che
     })
 }
 
+#[tauri::command]
+fn set_theme(state: State<AppState>, theme: String) -> Res<()> {
+    if !["gray", "dark", "light"].contains(&theme.as_str()) {
+        return Err("Unknown theme.".into());
+    }
+    state.update_settings(|s| s.theme = theme)
+}
+
 // ------------------------------------------------------------------ updates
 
 #[derive(Serialize)]
@@ -1867,8 +2046,8 @@ async fn test_search(state: State<'_, AppState>) -> Res<(usize, String)> {
 fn uninstaller_data_command(remove: bool) -> i32 {
     let root = paths::load_root().unwrap_or_else(paths::default_root);
     let data = Paths::new(root);
-    if !paths::is_data_folder(&data.root) {
-        return 1; // nothing of ours there
+    if !paths::is_locruss_data_folder(&data.root) {
+        return 1; // nothing of ours there (data still under the old name is Lychnos's to keep)
     }
     if !remove {
         return 0;
@@ -1884,11 +2063,11 @@ fn uninstaller_data_command(remove: bool) -> i32 {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Used by the Windows uninstaller (src-tauri/windows/hooks.nsh), with no window:
-    //   --data-status  exit code 0 if there is Lychnos data to delete, 1 if not
+    //   --data-status  exit code 0 if there is Locruss data to delete, 1 if not
     //   --remove-data  delete it (never following folder links), exit code 0 on success
     let args: Vec<String> = std::env::args().collect();
     // Helper process that reads attached files in isolation (see attach.rs).
-    if args.get(1).map(String::as_str) == Some("--lychnos-worker") {
+    if args.get(1).map(String::as_str) == Some("--locruss-worker") {
         std::process::exit(attach::worker_main(&args[2..]));
     }
     if args.iter().any(|a| a == "--data-status" || a == "--remove-data") {
@@ -1896,7 +2075,7 @@ pub fn run() {
     }
 
     let http = reqwest::Client::builder()
-        .user_agent(concat!("Lychnos/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Locruss/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .expect("HTTP client");
@@ -1928,7 +2107,7 @@ pub fn run() {
     }
 
     let mut builder = tauri::Builder::default();
-    // Opening Lychnos again just brings the existing window forward (a second copy would share,
+    // Opening Locruss again just brings the existing window forward (a second copy would share,
     // and could stop, the first one's engine). The first-run preview may run alongside on purpose.
     if !paths::is_preview() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -1939,7 +2118,7 @@ pub fn run() {
         }));
     }
     builder
-        // The window only ever shows Lychnos's own pages; links are opened in the user's browser.
+        // The window only ever shows Locruss's own pages; links are opened in the user's browser.
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
                 .on_navigation(|_webview, url| {
@@ -1977,6 +2156,10 @@ pub fn run() {
             bootstrap,
             pick_folder,
             set_root,
+            rebrand_status,
+            rebrand_apply,
+            rebrand_go_back,
+            rebrand_leave,
             overview,
             install_engine,
             install_recommended_engine,
@@ -1999,7 +2182,6 @@ pub fn run() {
             clear_project,
             start_engine,
             stop_engine,
-            engine_status,
             list_chats,
             search_chats,
             get_chat,
@@ -2019,6 +2201,7 @@ pub fn run() {
             open_folder,
             clear_folder,
             save_preferences,
+            set_theme,
             context_options,
             hf_lookup,
             uninstall_everything,
@@ -2045,7 +2228,7 @@ mod role_tests {
     use super::*;
 
     fn setup(files: &[&str]) -> (paths::Paths, PathBuf) {
-        let tmp = std::env::temp_dir().join(format!("lychnos-roles-{}", rand_suffix()));
+        let tmp = std::env::temp_dir().join(format!("locruss-roles-{}", rand_suffix()));
         let p = paths::Paths::new(tmp.clone());
         std::fs::create_dir_all(p.models()).unwrap();
         for f in files {

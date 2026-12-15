@@ -245,7 +245,7 @@ mod tests {
         kv_u32(&mut b, "qwen3moe.attention.head_count_kv", 4);
         kv_u32(&mut b, "qwen3moe.attention.key_length", 128);
 
-        let dir = std::env::temp_dir().join("lychnos-gguf-test.gguf");
+        let dir = std::env::temp_dir().join("locruss-gguf-test.gguf");
         std::fs::write(&dir, &b).unwrap();
         let info = read(&dir).unwrap();
         std::fs::remove_file(&dir).ok();
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn rejects_non_gguf() {
-        let p = std::env::temp_dir().join("lychnos-not-gguf.bin");
+        let p = std::env::temp_dir().join("locruss-not-gguf.bin");
         std::fs::write(&p, b"hello world, not a model").unwrap();
         assert!(read(&p).is_err());
         std::fs::remove_file(&p).ok();
