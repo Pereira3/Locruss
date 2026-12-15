@@ -86,7 +86,7 @@ See also **Known limitations** at the end.
 
 ## 4. Coding coworker (agent mode for a project folder)
 - **Goal:** Locruss helps develop code in a folder the user chooses as the project's repository.
-- **Step 1, built (not yet released): reading a project.** In a coding chat (`</> Code`), *Add project folder*
+- **Step 1, built (released in 0.2.0): reading a project.** In a coding chat (`</> Code`), *Add project folder*
   links one folder to the chat; the AI can list, read and search its files, and nothing else. Details in
   [docs/HISTORY.md](docs/HISTORY.md).
 - **Step 2, next: changes the user approves (design agreed 2026-12-15).**
