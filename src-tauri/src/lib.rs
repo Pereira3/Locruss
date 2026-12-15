@@ -10,6 +10,7 @@ mod images;
 mod import;
 mod models;
 mod paths;
+mod project;
 mod server;
 mod settings;
 #[cfg(windows)]
@@ -54,6 +55,8 @@ pub struct AppState {
     generation: Mutex<Option<Arc<AtomicBool>>>,
     /// The last folder the user chose in the folder dialog (set_root only accepts that or the default).
     picked_folder: Mutex<Option<PathBuf>>,
+    /// The project folder chosen for a chat that has no message yet (it is linked when the chat is made).
+    pending_project: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -275,6 +278,8 @@ struct Overview {
     recommended_model: Option<String>,
     /// Model roles: the best model for coding chats and for reading images on this PC.
     recommended_coding: Option<String>,
+    /// The model that answers coding chats: the one chosen in Setup, else the best coding model installed.
+    coding_answerer: Option<String>,
     recommended_vision: Option<String>,
     settings: Settings,
     status: server::Status,
@@ -338,6 +343,7 @@ fn overview(state: State<AppState>) -> Res<Overview> {
         hardware: hw.clone(),
         recommended_model: models::recommend(models::Role::Chat, hw, build),
         recommended_coding: models::recommend(models::Role::Coding, hw, build),
+        coding_answerer: coding_answerer(&paths, &settings, hw, build),
         recommended_vision: models::recommend(models::Role::Vision, hw, build),
         engine_recommendation: rec,
         engines,
@@ -369,6 +375,15 @@ fn image_fit_build(state: &AppState) -> Option<&'static engine::Build> {
 
 /// The engine build used to judge whether models fit: the one in use, or the recommended one
 /// before any is installed.
+/// The model for coding chats: the one chosen in Setup when it is installed, otherwise the best
+/// coding model that is installed. None when no coding model is installed.
+fn coding_answerer(paths: &paths::Paths, s: &Settings, hw: &Hardware, build: Option<&engine::Build>) -> Option<String> {
+    s.coding_model.clone().filter(|m| models::is_installed(paths, m)).or_else(|| models::best_installed(paths, models::Role::Coding, hw, build))
+}
+
+const PROJECT_NEEDS_CODER: &str = "A project folder needs a coding model: general models guess too much about code they have not \
+                                   read. Download one in Setup (the model marked for Coding), then add the folder.";
+
 fn fit_build(state: &AppState) -> Option<&'static engine::Build> {
     let rec = engine::recommend(&state.hardware).build;
     engine::find(state.settings().engine.as_deref().unwrap_or(&rec))
@@ -450,12 +465,35 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
     let task = "import".to_string();
     let cancel = state.begin_task(&task)?;
     let part = paths.models().join(format!("{}.gguf.part", pick.id));
+    let copies = paths.models().join(format!("{}.parts", pick.id));
     let dest = models::file_path(&paths, &pick.id);
     let result: anyhow::Result<String> = async {
         std::fs::create_dir_all(paths.models())?;
         let _ = std::fs::remove_file(&part);
         match &tool {
-            Some(tool) => import::join(&app, tool, &pick.parts[0], &part, pick.bytes, &task, cancel.clone()).await?,
+            Some(tool) => {
+                // The joining tool runs in the sandbox, which is only let into a folder of Lychnos's
+                // own: the parts are copied there first (and removed afterwards).
+                if let Some(free) = download::free_space(&paths.models()) {
+                    let needed = pick.bytes.saturating_mul(2).saturating_add(1 << 30);
+                    if free < needed {
+                        anyhow::bail!(
+                            "Not enough free disk space to import this model: about {:.1} GB is needed while its parts are joined and {:.1} GB is free.",
+                            needed as f64 / (1u64 << 30) as f64,
+                            free as f64 / (1u64 << 30) as f64
+                        );
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&copies);
+                std::fs::create_dir_all(&copies)?;
+                for from in &pick.parts {
+                    let to = copies.join(from.file_name().ok_or_else(|| anyhow::anyhow!("a part has no name"))?);
+                    let (a, from, t, c) = (app.clone(), from.clone(), task.clone(), cancel.clone());
+                    tokio::task::spawn_blocking(move || import::copy(&a, &from, &to, &t, &c)).await??;
+                }
+                let first = copies.join(pick.parts[0].file_name().ok_or_else(|| anyhow::anyhow!("a part has no name"))?);
+                import::join(&app, tool, &first, &part, pick.bytes, &task, cancel.clone()).await?
+            }
             None => {
                 let (a, from, to, t, c) = (app.clone(), pick.parts[0].clone(), part.clone(), task.clone(), cancel.clone());
                 tokio::task::spawn_blocking(move || import::copy(&a, &from, &to, &t, &c)).await??;
@@ -470,6 +508,7 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
         Ok(sha)
     }
     .await;
+    let _ = std::fs::remove_dir_all(&copies);
     state.end_task(&task);
     download::emit_end(&app, &task, result.as_ref().err().map(|e| format!("{e:#}")));
     let sha = match result {
@@ -739,6 +778,10 @@ async fn create_image(
     edit_image: Option<String>,
     on_event: Channel<chats::ChatEvent>,
 ) -> Res<String> {
+    if chat_id.is_none() {
+        // A folder chosen for a new chat belongs to a first message, not to an image.
+        *state.pending_project.lock().unwrap() = None;
+    }
     let paths = state.paths()?;
     let prompt = prompt.trim().to_string();
     let editing = source.is_some() || edit_image.is_some();
@@ -1290,6 +1333,67 @@ fn rename_chat(state: State<AppState>, id: String, title: String) -> Res<()> {
     chats::rename(&state.paths()?, &id, &title).map_err(err)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectInfo {
+    /// The folder's own name.
+    name: String,
+    folder: String,
+}
+
+/// Lets the user choose the project folder of a coding chat in Windows' folder dialog (the path
+/// never comes from the window). With a chat it is linked to that chat; without one it waits for
+/// the next new chat. `None` when the dialog was cancelled.
+#[tauri::command]
+async fn pick_project(app: AppHandle, state: State<'_, AppState>, chat_id: Option<String>) -> Res<Option<ProjectInfo>> {
+    not_in_preview()?;
+    let paths = state.paths()?;
+    if state.is_running(GENERATING) {
+        return Err("Wait for the answer to finish first.".into());
+    }
+    if coding_answerer(&paths, &state.settings(), &state.hardware, fit_build(&state)).is_none() {
+        return Err(PROJECT_NEEDS_CODER.into());
+    }
+    // Test builds only: the folder without the dialog.
+    let preset = if cfg!(debug_assertions) { std::env::var_os("LYCHNOS_TEST_PROJECT").map(PathBuf::from) } else { None };
+    let picked = match preset {
+        Some(folder) => folder,
+        None => match app.dialog().file().set_title("Choose the project's folder").blocking_pick_folder().and_then(|p| p.into_path().ok()) {
+            Some(folder) => folder,
+            None => return Ok(None),
+        },
+    };
+    if coding_answerer(&paths, &state.settings(), &state.hardware, fit_build(&state)).is_none() {
+        return Err(PROJECT_NEEDS_CODER.into());
+    }
+    let real = project::check_root(&paths, &picked).map_err(err)?;
+    let folder = project::shown(&real);
+    if state.is_running(GENERATING) {
+        return Err("Wait for the answer to finish first.".into());
+    }
+    match chat_id {
+        Some(id) => chats::set_project(&paths, &id, Some(folder.clone())).map_err(err)?,
+        None => *state.pending_project.lock().unwrap() = Some(folder.clone()),
+    }
+    Ok(Some(ProjectInfo { name: project::name(&real), folder }))
+}
+
+/// Removes the project folder from a chat (or the one waiting for a new chat). The folder itself is not touched.
+#[tauri::command]
+fn clear_project(state: State<AppState>, chat_id: Option<String>) -> Res<()> {
+    not_in_preview()?;
+    if state.is_running(GENERATING) {
+        return Err("Wait for the answer to finish first.".into());
+    }
+    match chat_id {
+        Some(id) => chats::set_project(&state.paths()?, &id, None).map_err(err),
+        None => {
+            *state.pending_project.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+}
+
 #[tauri::command]
 fn set_chat_coding(state: State<AppState>, id: String, coding: bool) -> Res<()> {
     not_in_preview()?;
@@ -1321,12 +1425,17 @@ async fn send_message(
     let keep_loaded = keep_loaded.unwrap_or(false);
     let cancel = state.begin_task(GENERATING).map_err(|_| BUSY.to_string())?;
     *state.generation.lock().unwrap() = Some(cancel.clone());
+    // A chat with a project folder is a coding chat. The folder chosen for a new chat goes with its first message.
+    let new_project = if chat_id.is_none() { state.pending_project.lock().unwrap().clone() } else { None };
+    let in_project = new_project.is_some() || chat_id.as_deref().is_some_and(|id| chats::has_project(&paths, id));
+    let coding = coding || in_project;
+    let coder = coding_answerer(&paths, &settings, &state.hardware, fit_build(&state));
     let result = async {
         // Model roles: load the model this chat needs, if another one is loaded.
         let images = chats::images_in(&paths, chat_id.as_deref(), &attachments).map_err(err)?;
-        let wanted = model_for(&paths, &settings, coding, images)?;
+        let wanted = model_for(&paths, &settings, coding, coder, in_project, images)?;
         let status = state.server.status();
-        let keep = keep_loaded && can_answer(&status, &settings, images.0);
+        let keep = keep_loaded && !in_project && can_answer(&status, &settings, images.0);
         // Also (re)load when the last load failed or the engine was changed meanwhile.
         if !keep && (status.phase != Phase::Ready || status.model.as_deref() != Some(wanted.model.as_str()) || status.engine != settings.engine) {
             let name = models::find(&paths, &wanted.model).map_or(wanted.model.clone(), |m| m.name);
@@ -1342,13 +1451,16 @@ async fn send_message(
         }
         state.server.api_checked().await?;
         let model = state.server.status().model.unwrap_or_default();
-        chats::send(&paths, &state.local_http, &settings, &state.server, &model, chat_id, text, attachments, coding, &on_event, cancel)
+        chats::send(&paths, &state.local_http, &settings, &state.server, &model, chat_id, text, attachments, coding, new_project, &on_event, cancel)
             .await
             .map_err(err)
     }
     .await;
     *state.generation.lock().unwrap() = None;
     state.end_task(GENERATING);
+    if result.is_ok() {
+        *state.pending_project.lock().unwrap() = None; // linked to the new chat now
+    }
     if let Err(e) = &result {
         let _ = on_event.send(chats::ChatEvent::Error { message: e.clone() });
     }
@@ -1378,11 +1490,20 @@ async fn switch_offer(state: State<'_, AppState>, chat_id: Option<String>, attac
     let settings = state.settings();
     // Reading the chat is file work: off the window's thread.
     let p = paths.clone();
+    let chat = chat_id.clone();
     let images = tokio::task::spawn_blocking(move || chats::images_in(&p, chat_id.as_deref(), &attachments))
         .await
         .map_err(|e| e.to_string())?
         .map_err(err)?;
-    let Ok(wanted) = model_for(&paths, &settings, coding, images) else { return Ok(None) };
+    let in_project = match &chat {
+        Some(id) => chats::has_project(&paths, id),
+        None => state.pending_project.lock().unwrap().is_some(),
+    };
+    let coder = coding_answerer(&paths, &settings, &state.hardware, fit_build(&state));
+    if in_project {
+        return Ok(None); // a project chat is always answered by the coding model: nothing to ask
+    }
+    let Ok(wanted) = model_for(&paths, &settings, coding || in_project, coder, in_project, images) else { return Ok(None) };
     let status = state.server.status();
     let Some(loaded) = status.model.clone().filter(|m| *m != wanted.model) else { return Ok(None) };
     if !can_answer(&status, &settings, images.0) {
@@ -1401,15 +1522,35 @@ struct Wanted {
 /// Model roles: which model a message should go to. A chat with images goes to the "Reading images"
 /// model (new images need one; older images are only described in words without one), a coding
 /// chat to the coding model, anything else to the chat model. Unset roles fall back to the chat model.
-fn model_for(paths: &paths::Paths, s: &Settings, coding: bool, (new_images, old_images): (bool, bool)) -> Res<Wanted> {
+fn model_for(
+    paths: &paths::Paths,
+    s: &Settings,
+    coding: bool,
+    coder: Option<String>,
+    project: bool,
+    (new_images, old_images): (bool, bool),
+) -> Res<Wanted> {
     let installed = |id: &Option<String>| id.clone().filter(|m| models::is_installed(paths, m));
     let sees = |id: &String| models::find(paths, id).is_some_and(|m| models::has_vision(paths, &m));
     let chat = installed(&s.model);
-    let coding_model = installed(&s.coding_model).filter(|_| coding);
+    // A coding chat goes to the coding model (the one chosen, else the best one installed: `coder`).
+    let coding_model = coder.filter(|m| coding && models::is_installed(paths, m));
+    if project && coding_model.is_none() {
+        return Err(PROJECT_NEEDS_CODER.into());
+    }
     let (base, reason) = match coding_model {
         Some(m) => (m, "(the coding model)"),
         None => (chat.clone().ok_or("Download a model first (Setup).")?, "(the chat model)"),
     };
+    if project {
+        // A project chat stays with the coding model. It reads a new picture only if it can see.
+        if new_images && !sees(&base) {
+            return Err("Pictures can't be read in a chat with a project folder: the coding model can't see them. Describe the picture \
+                        in words, or ask about it in another chat."
+                .into());
+        }
+        return Ok(Wanted { model: base, reason });
+    }
     if new_images || old_images {
         let vision = installed(&s.vision_model).filter(sees).or_else(|| Some(base.clone()).filter(sees)).or_else(|| chat.filter(sees));
         match vision {
@@ -1775,6 +1916,7 @@ pub fn run() {
         tasks: Mutex::new(HashMap::new()),
         generation: Mutex::new(None),
         picked_folder: Mutex::new(None),
+        pending_project: Mutex::new(None),
     };
     if std::env::args().any(|a| a == "--first-run-preview") {
         paths::enable_first_run_preview();
@@ -1853,6 +1995,8 @@ pub fn run() {
             create_image,
             created_image,
             set_chat_coding,
+            pick_project,
+            clear_project,
             start_engine,
             stop_engine,
             engine_status,
@@ -1915,13 +2059,31 @@ mod role_tests {
     }
 
     fn pick(p: &paths::Paths, s: &Settings, coding: bool, images: (bool, bool)) -> Result<String, String> {
-        model_for(p, s, coding, images).map(|w| w.model)
+        // As the app does it without a best-installed pick: only the model chosen in Setup.
+        model_for(p, s, coding, s.coding_model.clone(), false, images).map(|w| w.model)
     }
 
     #[test]
     fn each_task_gets_its_model() {
         let (p, tmp) = setup(&["qwen3-8b.gguf", "qwen2-5-coder-7b.gguf", "qwen3-vl-8b.gguf", "qwen3-vl-8b.mmproj.gguf", "gemma3-12b.gguf"]);
         let mut s = Settings { model: Some("qwen3-8b".into()), ..Settings::default() };
+        // A coding chat is answered by an installed coding model even when none was chosen in Setup,
+        // and a project folder is refused without one.
+        let hw = Hardware { cpu_name: String::new(), cpu_cores: 8, ram_gb: 32.0, avx2: true, gpus: Vec::new() };
+        assert_eq!(coding_answerer(&p, &s, &hw, None).as_deref(), Some("qwen2-5-coder-7b"));
+        assert_eq!(model_for(&p, &s, true, coding_answerer(&p, &s, &hw, None), true, (false, false)).unwrap().model, "qwen2-5-coder-7b");
+        assert_eq!(model_for(&p, &s, false, coding_answerer(&p, &s, &hw, None), false, (false, false)).unwrap().model, "qwen3-8b");
+        assert!(model_for(&p, &s, true, None, true, (false, false)).is_err(), "a project needs a coding model");
+        {
+            // A project chat is never handed to the model for reading images.
+            let mut v = s.clone();
+            v.vision_model = Some("qwen3-vl-8b".into());
+            let coder = || Some("qwen2-5-coder-7b".to_string());
+            assert_eq!(model_for(&p, &v, true, coder(), true, (false, true)).unwrap().model, "qwen2-5-coder-7b");
+            assert!(model_for(&p, &v, true, coder(), true, (true, false)).is_err());
+            assert_eq!(model_for(&p, &v, true, coder(), false, (true, false)).unwrap().model, "qwen3-vl-8b");
+        }
+        assert_eq!(model_for(&p, &s, true, None, false, (false, false)).unwrap().model, "qwen3-8b");
         // Nothing set for coding or images: the chat model, and no model for new images.
         assert_eq!(pick(&p, &s, false, (false, false)).unwrap(), "qwen3-8b");
         assert_eq!(pick(&p, &s, true, (false, false)).unwrap(), "qwen3-8b");

@@ -59,8 +59,13 @@ Windows 10; the installer adds it only if it is missing.
 - **Chat:** type and press Enter (Shift+Enter for a new line). The red **Stop** button interrupts an answer.
   Under the message box (a button that is on is coloured):
   - **📎 Attach**: add files or images (see below). You can also drop files on the window or paste a screenshot.
-  - **</> Code**: makes this chat a coding chat, answered by your coding model (see *Models for each task*). It
-    can't see your project's files: paste or attach the code you're asking about.
+  - **</> Code**: makes this chat a coding chat. A line above the message box shows which model answers: a
+    coding model when one is installed (the one chosen in *Models for each task*, else the best one installed),
+    otherwise your chat model. In that line, **Add project folder** links the folder of one project to the chat:
+    the AI can then list, read and search its files to answer questions about your code. It can only look inside
+    that folder and **cannot change files or run anything**; files that usually hold passwords or keys (such as
+    `.env`) are never read, web search is not used in such a chat (also after the folder is removed), and the chat shows every file it read and every search it made. A
+    project folder needs a coding model. Check its answers against the code: local models make mistakes.
   - **🎨 Image**: your message becomes the description of a picture to create, or of a change to a picture (see
     *Creating and editing images*).
   - **🌐 Web**: lets the AI search the internet (see *Web search*).
@@ -84,7 +89,7 @@ Windows 10; the installer adds it only if it is missing.
 | Task | Used for |
 |---|---|
 | **Chat** | Ordinary chats |
-| **Coding** | Chats with **</> Code** on (unset = the chat model) |
+| **Coding** | Chats with **</> Code** on (unset = the best coding model installed, else the chat model) |
 | **Reading images** | Chats with images (unset = the chat model, if it can see images) |
 | **Creating images** | Messages sent with **🎨 Image** on |
 | **Editing images** | **🎨 Image** on, with a picture to change (unset = automatic: a downloaded model that can edit) |
@@ -162,7 +167,9 @@ GGUF copy by another publisher instead).
 
 Very large models that are published split into several files are shown as "In N parts". Lychnos downloads the
 parts, checks each one and joins them into one file with a tool from the AI engine, so an engine must be installed
-first. While joining, about twice the model's size is needed in free disk space.
+first. The joining tool runs in the Windows sandbox (no network, no access to your files). While joining, about twice
+the model's size is needed in free disk space; importing a split model from your disk first copies its parts into
+Lychnos's folder, so it needs about three times the size for a moment.
 
 **A model file you already have:** Setup → Models → **Add a model file from this PC** → **Choose a file…** and pick
 the `.gguf` file. Lychnos copies it into its own folder (your file is not changed, nothing goes online) and adds it

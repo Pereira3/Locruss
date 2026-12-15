@@ -113,6 +113,11 @@ pub fn clear_unfinished(models_dir: &Path) {
         if name.starts_with("local-") && name.ends_with(".gguf.part") && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
+        // The work folder of a join that was cut short, and an import's own copy of the parts.
+        let folder = e.file_type().is_ok_and(|t| t.is_dir());
+        if folder && (name.ends_with(".joinwork") || (name.starts_with("local-") && name.ends_with(".parts"))) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 
@@ -143,19 +148,6 @@ pub fn copy(app: &AppHandle, src: &Path, dest: &Path, task: &str, cancel: &Atomi
     Ok(())
 }
 
-/// Joins the parts of a split model into `dest` with the chat engine's `llama-gguf-split`.
-/// The tool is a local program: it is given two paths, no network settings, and is stopped if the
-/// user cancels.
-/// The last `max` bytes of a file, as text.
-fn log_tail(path: &Path, max: u64) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(max))).ok()?;
-    let mut b = Vec::new();
-    f.take(max).read_to_end(&mut b).ok()?;
-    Some(String::from_utf8_lossy(&b).to_string())
-}
 
 const JOIN_FAILED: &str = "The parts could not be joined into one model file (they may be incomplete or from different models).";
 
@@ -174,55 +166,66 @@ fn join_failure(said: &str) -> &'static str {
     }
 }
 
+/// Joins a split model with the engine's tool, **in the sandbox**: the tool reads the parts with
+/// llama.cpp's own reader, and a model file is never read by engine code outside the sandbox. The
+/// parts must be in a folder of Lychnos's own (the sandbox is given that folder to read); the tool
+/// can write only to a work folder beside the result. Without the sandbox there is no join.
 pub async fn join(app: &AppHandle, tool: &Path, first: &Path, dest: &Path, total: u64, task: &str, cancel: Arc<AtomicBool>) -> Result<()> {
-    use std::process::Stdio;
-    let mut cmd = tokio::process::Command::new(tool);
-    crate::server::keep_engine_private(&mut cmd);
-    cmd.arg("--merge").arg(first).arg(dest);
-    if let Some(dir) = tool.parent() {
-        cmd.current_dir(dir);
-    }
-    // What the tool says goes to a file beside the result (not a pipe, which would stall the tool once
-    // full); it is only read to explain a failure, and removed either way.
-    let log = dest.with_extension("joinlog");
-    let said = std::fs::File::create(&log).ok();
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
-    match said {
-        Some(f) => cmd.stderr(f),
-        None => cmd.stderr(Stdio::null()),
+    let bin = tool.parent().context("the engine's folder is missing")?.to_path_buf();
+    let parts = first.parent().context("the parts' folder is missing")?.to_path_buf();
+    let work = dest.with_extension("joinwork");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work)?;
+    let out = work.join("joined.gguf");
+    let started = {
+        let args = [std::ffi::OsString::from("--merge"), first.as_os_str().to_os_string(), out.as_os_str().to_os_string()];
+        let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
+        // Memory: the tool holds one tensor at a time; 8 GB is far above the largest.
+        crate::sandbox::start(tool, &refs, &bin, &[&bin, &parts], &work, 8 << 30, |name| !crate::server::is_engine_setting(name), &[])
     };
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // no console window
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
+    let mut running = match started {
+        Ok(r) => r,
         Err(e) => {
-            let _ = std::fs::remove_file(&log);
-            return Err(anyhow::anyhow!(e).context("cannot start the tool that joins the model's parts"));
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(e.context("the parts are only joined in the Windows sandbox, and it could not be started"));
         }
     };
-    // Windows ends the tool when Lychnos ends, however it ends, so it is never left writing in the
-    // background.
-    #[cfg(windows)]
-    if let Some(h) = child.raw_handle() {
-        let _ = crate::server::tie_to_app_lifetime(h);
-    }
-    loop {
-        if let Some(status) = child.try_wait()? {
-            let why = log_tail(&log, 4000).map(|t| join_failure(&t)).unwrap_or(JOIN_FAILED);
-            let _ = std::fs::remove_file(&log);
-            if !status.success() {
-                bail!("{why}");
+    // What the tool says is read on threads of its own (a full pipe would stall it); only the end
+    // of it is kept, to explain a failure.
+    let read = |from: Option<std::fs::File>| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut tail: Vec<u8> = Vec::new();
+            let (Some(mut from), mut buf) = (from, [0u8; 4096]) else { return String::new() };
+            while let Ok(n) = from.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > 8000 {
+                    tail.drain(..tail.len() - 4000);
+                }
             }
-            return Ok(());
+            String::from_utf8_lossy(&tail).to_string()
+        })
+    };
+    let (said_out, said_err) = (read(running.stdout.take()), read(running.stderr.take()));
+    let result = loop {
+        if let Some(code) = running.try_wait() {
+            let said = format!("{}\n{}", said_out.join().unwrap_or_default(), said_err.join().unwrap_or_default());
+            break if code == 0 { Ok(()) } else { Err(anyhow::anyhow!("{}", join_failure(&said))) };
         }
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill().await;
-            let _ = std::fs::remove_file(&log);
-            return Err(Cancelled.into());
+            running.kill();
+            break Err(Cancelled.into());
         }
-        emit(app, task, "Joining the parts", std::fs::metadata(dest).map_or(0, |m| m.len()).min(total), total);
+        emit(app, task, "Joining the parts", std::fs::metadata(&out).map_or(0, |m| m.len()).min(total), total);
         tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+    };
+    drop(running);
+    let result = result.and_then(|()| std::fs::rename(&out, dest).context("the joined file could not be put in place"));
+    let _ = std::fs::remove_dir_all(&work);
+    result
 }
 
 #[cfg(test)]

@@ -296,7 +296,7 @@ fn restrict_to_current_user(_dir: &Path) -> Result<()> {
 /// Network folders are refused: others may be able to change the engine program stored there,
 /// and Windows would send your login credentials to that server.
 #[cfg(windows)]
-fn is_network_path(p: &Path) -> bool {
+pub(crate) fn is_network_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
     if s.starts_with(r"\\") || s.starts_with("//") {
         return true;
@@ -308,7 +308,7 @@ fn is_network_path(p: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_network_path(_p: &Path) -> bool {
+pub(crate) fn is_network_path(_p: &Path) -> bool {
     false
 }
 

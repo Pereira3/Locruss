@@ -85,32 +85,34 @@ See also **Known limitations** at the end.
 - Windows may keep showing an old icon for pinned/desktop shortcuts after an update (icon cache).
 
 ## 4. Coding coworker (agent mode for a project folder)
-- **When (decided 2026-12-09):** after what already exists is fixed and improved (sections 1 to 3), not before.
 - **Goal:** Lychnos helps develop code in a folder the user chooses as the project's repository.
-- **Today:** `</> Code` only makes a chat a *coding chat*: it is answered by the coding model (Setup →
-  Models for each task) with coding instructions (complete code blocks, which file a change goes in, ask for
-  missing context). The model can't see any files; the user pastes code. The coworker builds on this.
-- **Design sketch:**
-  - The user picks a **project folder**; Lychnos can only see inside it (same kind of path checks as the data
-    folder: no `..`, no following links outside, no system folders).
-  - Tools: list files, read files, search the code; **propose changes as diffs the user approves or rejects**;
-    optionally run commands (tests, build), **each confirmed by the user**.
-  - Git as the safety net: refuse to edit when there are uncommitted changes, or commit before each applied change,
-    so everything can be undone.
-  - No internet for this mode unless the user allows it; file contents treated as **untrusted** (a README or a
-    comment can contain prompt-injection text), with the same fencing used for web pages and attachments.
-  - **Least privilege (decided 2026-12-06):** by default it can only read inside the project folder. Anything more
-    (writing a change, running a command, using the internet) is asked for each time, shown to the user, and the
-    permission covers that one action only — afterwards it is back to the minimum. Nothing is granted permanently.
-  - Commands it runs should get the same kind of containment as the attachment reader where possible (Windows job:
-    memory and time limits, killed with Lychnos).
-  - Larger context needed for code (32K or more), handled by the existing context safeguards.
-- **Honest caveat about quality:** local models are much weaker than frontier cloud models (such as Claude) at
-  multi-step coding. A coding-specialised local model helps a lot (e.g. **Qwen3-Coder-30B-A3B**, which runs on a
-  PC like the development one), but expect it to do well on focused tasks (explain this code, write a function,
-  fix this error, write tests) and to struggle with large refactors across many files. The UI should set those
-  expectations and keep the user in control of every change.
-- Builds on the web-search tool loop (`chats.rs`), model roles (the coding model) and coding chats.
+- **Step 1, built (not yet released): reading a project.** In a coding chat (`</> Code`), *Add project folder*
+  links one folder to the chat; the AI can list, read and search its files, and nothing else. Details in
+  [docs/HISTORY.md](docs/HISTORY.md).
+- **Step 2, next: changes the user approves (design agreed 2026-12-15).**
+  - The AI proposes a change; the chat shows it as a **change card** (file name, removed lines in red, added
+    lines in green) with **Apply** and **Reject**. Nothing is written before Apply.
+  - **Undo** on every applied change, and **Undo all** for what one answer changed: before writing, Lychnos keeps
+    a copy of the original file in its own data folder, so undo works without Git.
+  - A short summary at the end of an answer ("Changed 3 files, created 1").
+  - **Automatic approval** is a switch per chat, off by default and off again in every new chat. It covers file
+    changes inside the project folder only; changes are then applied at once and shown as cards with Undo.
+  - Writing keeps the limits of reading: only inside the project folder, never through links, never files
+    that usually hold passwords or keys.
+- **Step 3, later: running commands** (tests, builds, Git). Each command is confirmed by the user and is never
+  covered by automatic approval. It runs in the Windows sandbox where that works (no network, the project
+  folder only, memory and time limits, ended with Lychnos).
+- **Limits that stay:** no web in a project chat; file contents and names are untrusted text for the model
+  (fenced like web pages and attachments); a project folder needs a coding model.
+- **Known limits of step 1:**
+  - Answers must be checked against the code. In a trial of six questions (2026-12-15, Qwen3-Coder 30B-A3B,
+    16K context) the model looked before answering every time and invented nothing, but one answer had a wrong
+    detail and two were incomplete because the room for files ran out.
+  - The room for files depends on the context size: with 16K, about two or three file parts per answer.
+- **Honest caveat about quality:** local models are much weaker than frontier cloud models at multi-step
+  coding. Expect focused tasks to work (find where something is, explain this code, fix this error, write a
+  function or a test) and large changes across many files to struggle. The UI keeps the user in control of
+  every change.
 
 ## 5. MCP tools (phase 4b) — planned, low priority
 - **What:** connect Lychnos to local tools and other apps through MCP servers (small separate programs that offer

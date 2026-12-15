@@ -234,6 +234,16 @@ select.chip { padding: 0 8px; color: var(--text); background: var(--panel-2); }
 .link-btn { background: none; border: none; padding: 6px 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12.5px; }
 .link-btn:hover { text-decoration: underline; }
 .import-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.coding-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px max(16px, calc((100% - 820px) / 2)) 0;
+  font-size: 12.5px; color: var(--muted); }
+.coding-line .sep { opacity: .6; }
+.coding-line .who { color: var(--text); }
+.coding-line button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coding-line button:hover, .coding-line button:focus-visible { text-decoration: underline; }
+.coding-line .proj { color: var(--text); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coding-line .proj-x { color: var(--muted); padding: 0 2px; margin-left: -4px; }
+.coding-line[inert] { opacity: .55; }
 .pending-note { margin: 4px 0 0; padding: 0 max(16px, calc((100% - 820px) / 2)); font-size: 11.5px; color: var(--muted); }
 .msg-atts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-bottom: 6px; }
 .msg-atts .att { cursor: pointer; }

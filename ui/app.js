@@ -15,6 +15,7 @@ const ui = {
   pending: [],             // attachments added to the message being written
   reading: 0,              // attachments still being read (shown as placeholders)
   coding: false,           // the open chat is a coding chat (answered by the coding model)
+  project: null,           // the open chat's project folder: { name, folder }
   modelFilter: "all",      // Setup: show all models, or only those best at one task
   imageMode: false,        // "🎨 Image" is on: the message describes an image to create
   editSource: null,        // image in this chat chosen with "Edit": { id, name, thumb }
@@ -308,6 +309,7 @@ async function refresh() {
   renderSetup();
   renderLock();
   renderWebToggle();
+  renderCodingLine(); // the model that answers coding chats may have changed
 }
 
 function progressBar(task) {
@@ -1011,8 +1013,13 @@ $("#new-chat").onclick = () => { if (!ui.generating) { showChat(null); switchVie
 
 async function showChat(id) {
   ui.chatId = id;
-  ui.chat = id ? await call("get_chat", { id }) : null;
+  const chat = id ? await call("get_chat", { id }) : null;
+  if (ui.chatId !== id) return; // another chat was opened meanwhile
+  ui.chat = chat;
   ui.coding = !!ui.chat?.coding;
+  ui.project = projectOf(ui.chat);
+  // A folder chosen for a new chat that was never sent does not carry over to the next one.
+  if (!id) invoke("clear_project", { chatId: null }).catch(() => {});
   ui.editSource = null;
   ui.closeSwitch?.(); // a switch question belongs to the chat it was asked in
   clearHint(); // so does a tip or error about the message bar
@@ -1311,10 +1318,12 @@ function toolsEl(tools) {
   for (const t of tools) {
     const det = document.createElement("details");
     det.className = "tool" + (t.running ? " running" : "") + (t.ok === false ? " failed" : "");
-    const label = t.kind === "search"
+    // In the chat's project folder: a folder listed, a file read, a text looked for.
+    const inProject = { list: `📂 Listed ${esc(t.input)}`, file: `📄 Read ${esc(t.input)}`, find: `🔎 Looked for “${esc(t.input)}”` }[t.kind];
+    const label = inProject || (t.kind === "search"
       ? `🔎 Searched “${esc(t.input)}”`
-      : `📄 Read ${esc(t.detail && t.detail !== t.input ? t.detail : host(t.input) || t.input)}`;
-    const extra = t.running ? "" : t.ok === false ? ` — failed: ${esc(t.detail)}` : t.kind === "search" ? ` · ${esc(t.detail)}` : "";
+      : `📄 Read ${esc(t.detail && t.detail !== t.input ? t.detail : host(t.input) || t.input)}`);
+    const extra = t.running ? "" : t.ok === false ? ` — failed: ${esc(t.detail)}` : (inProject || t.kind === "search") && t.detail ? ` · ${esc(t.detail)}` : "";
     det.innerHTML = `<summary>${label}${extra}</summary>` + (t.sources && t.sources.length
       ? `<ul>${t.sources.map((s) => `<li>${/^https?:\/\//i.test(s.url) ? `<a href="${esc(s.url)}">${esc(s.title || s.url)}</a>` : esc(s.title || s.url)}<span class="host">${esc(host(s.url))}</span></li>`).join("")}</ul>`
       : "");
@@ -1463,7 +1472,7 @@ $("#composer").onsubmit = async (e) => {
   const askedIn = ui.chatId;
   ui.asking = true;
   // The question is about this message: it can't be changed until it is answered.
-  const locked = [$(".composer-tools"), $("#pending")];
+  const locked = [$(".composer-tools"), $("#pending"), $("#coding-line")];
   input.readOnly = true;
   locked.forEach((el) => { el.inert = true; });
   let keepLoaded;
@@ -1518,7 +1527,11 @@ $("#composer").onsubmit = async (e) => {
       if (ui.chatId !== ev.chatId) { ui.chatId = ev.chatId; loadChats(); }
     } else if (ev.kind === "token") live.content += ev.text;
     else if (ev.kind === "reasoning") live.reasoning += ev.text;
-    else if (ev.kind === "tool") {
+    else if (ev.kind === "aside") {
+      // Written before looking at the project: not part of the answer.
+      live.reasoning += (live.reasoning ? "\n\n" : "") + live.content.trim();
+      live.content = "";
+    } else if (ev.kind === "tool") {
       const t = { ...ev.tool, running: ev.running };
       const i = live.tools.findIndex((x) => x.running && x.kind === t.kind && x.input === t.input);
       if (i >= 0) live.tools[i] = t; else live.tools.push(t);
@@ -1546,6 +1559,8 @@ $("#composer").onsubmit = async (e) => {
     }
     ui.chatId = id;
     ui.chat = await invoke("get_chat", { id });
+    ui.project = projectOf(ui.chat);
+    renderCodingLine();
     renderMessages();
   } catch (err) {
     hint(String(err), true);
@@ -1559,6 +1574,10 @@ $("#composer").onsubmit = async (e) => {
       autosize();
       ui.pending = files;
       renderPending();
+    } else if (ui.chatId) {
+      // The message was saved and the failure is recorded in the chat: show the chat as it is saved.
+      // If it is gone (deleted while it was being answered), go to a new chat.
+      try { ui.chat = await invoke("get_chat", { id: ui.chatId }); renderMessages(); } catch { await showChat(null); hint(String(err), true); }
     }
   } finally {
     setGenerating(false);
@@ -1706,6 +1725,8 @@ async function createImage(text) {
     });
     ui.chatId = id;
     ui.chat = await invoke("get_chat", { id });
+    ui.project = projectOf(ui.chat);
+    renderCodingLine();
     renderMessages();
   } catch (err) {
     hint(String(err), true);
@@ -1748,22 +1769,104 @@ function renderCodeToggle() {
   const b = $("#code-toggle");
   b.classList.toggle("on", ui.coding);
   b.setAttribute("aria-pressed", ui.coding);
-  b.title = ui.coding
-    ? "Coding chat: answered by the model chosen for coding in Setup. Click to turn off for this chat."
-    : "Coding chat: answered by the model chosen for coding in Setup. Click to turn on for this chat.";
+  b.title = `Coding chat: answered by a coding model, and you can add a project folder for the AI to read. Click to turn ${ui.coding ? "off" : "on"} for this chat.`;
+  renderCodingLine();
+}
+
+// The line above the message box while a chat is a coding chat: which model answers, and the project
+// folder. It is its own row, so tips, errors and attached files (the rows above it) never cover it.
+function renderCodingLine() {
+  const line = $("#coding-line");
+  line.classList.toggle("hidden", !ui.coding);
+  if (!ui.coding) { line.replaceChildren(); return; }
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; return e; };
+  const sep = () => el("span", "sep", "·");
+  const link = (text, title, run) => { const x = el("button", "", text); x.type = "button"; x.title = title; x.onclick = run; return x; };
+  const ov = ui.overview;
+  const coder = ov?.codingAnswerer && ov.models.find((m) => m.model.id === ov.codingAnswerer)?.model.name;
+  const parts = [el("span", "", "</> Coding chat"), sep()];
+  const p = ui.project;
+  if (coder || p) {
+    parts.push(el("span", "who", coder || "no coding model installed"));
+    parts.push(sep());
+    if (p) {
+      const f = el("span", "proj", `📁 ${p.name}`);
+      f.title = `${p.folder}\nIn this chat the AI can list, read and search the files in this folder. It cannot change them or run anything, and web search is not used.`;
+      const x = link("✕", "Remove the folder from this chat (the folder itself is not touched)", removeProject);
+      x.classList.add("proj-x");
+      x.setAttribute("aria-label", "Remove the project folder from this chat");
+      parts.push(f, x);
+      if (!coder) parts.push(sep(), link("Get a coding model", "A project folder needs a coding model. Opens Setup.", () => switchView("setup")));
+    } else {
+      parts.push(link("📁 Add project folder", "Let the AI read the files of one project of yours in this chat. It cannot change them or run anything.", addProject));
+    }
+  } else {
+    parts.push(el("span", "who", "answered by your chat model"));
+    parts.push(sep());
+    parts.push(link("Get a coding model", "Coding models answer code questions better, and one is needed to add a project folder. Opens Setup.", () => switchView("setup")));
+  }
+  line.replaceChildren(...parts);
 }
 
 $("#code-toggle").onclick = async () => {
   if (ui.generating) return;
+  // Turning coding off also takes the project folder off the chat.
+  if (ui.coding && ui.project && !(await removeProject())) return;
   ui.coding = !ui.coding;
   renderCodeToggle();
   if (ui.chatId) {
     try { await call("set_chat_coding", { id: ui.chatId, coding: ui.coding }); ui.chat.coding = ui.coding; } catch { /* shown */ }
   }
-  const s = ui.overview?.settings;
-  if (ui.coding && s && !s.codingModel) hint("Coding chat on. Tip: choose a model for coding in Setup; until then the chat model answers.");
   $("#input").focus();
 };
+
+// ------------------------------------------------------------------ project folder of a coding chat
+
+function projectOf(chat) {
+  const folder = chat?.project;
+  return folder ? { folder, name: folder.split(/[\\/]/).filter(Boolean).pop() || folder } : null;
+}
+
+async function addProject() {
+  if (ui.generating) return;
+  const askedIn = ui.chatId;
+  try {
+    const picked = await invoke("pick_project", { chatId: askedIn });
+    if (ui.chatId !== askedIn) {
+      // Another chat was opened while the folder was being chosen: it is not this chat's folder.
+      if (picked && !askedIn) invoke("clear_project", { chatId: null }).catch(() => {});
+      return;
+    }
+    if (picked) {
+      ui.project = picked;
+      if (ui.chat) { ui.chat.project = picked.folder; ui.chat.coding = true; }
+      hint(`The AI can now read the files in “${picked.name}” in this chat. It cannot change them, and web search is not used here.`);
+    }
+  } catch (err) {
+    hint(String(err), true);
+  }
+  renderCodingLine();
+  $("#input").focus();
+}
+
+// Returns whether the folder is off the chat.
+async function removeProject(quiet = false) {
+  if (ui.generating) return false;
+  try {
+    await invoke("clear_project", { chatId: ui.chatId });
+    ui.project = null;
+    if (ui.chat) delete ui.chat.project;
+    const read = (ui.chat?.messages || []).some((m) => (m.tools || []).some((t) => ["list", "file", "find"].includes(t.kind)));
+    const note = read ? " Web search stays off in this chat, because it has read your files." : "";
+    hint(`Project folder removed from this chat. The folder itself was not touched.${note}`);
+  } catch (err) {
+    hint(String(err), true);
+    return false;
+  }
+  renderCodingLine();
+  if (quiet !== true) $("#input").focus();
+  return true;
+}
 
 $("#composer-hint .icon-btn").onclick = clearHint;
 

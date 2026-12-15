@@ -67,6 +67,7 @@
           <div id="composer-hint" class="composer-hint hidden"><span class="mark" aria-hidden="true"></span><span class="text"></span><button type="button" class="icon-btn" aria-label="Close this message" title="Close">✕</button></div>
           <div id="pending" class="pending hidden"></div>
           <p id="pending-note" class="pending-note hidden">Attached files are only read, never run, and are opened in an isolated helper with no network or access to your files. Their content isn't checked by Lychnos: text inside a file can try to mislead the AI, so be careful with files from unknown sources.</p>
+          <div id="coding-line" class="coding-line hidden"></div>
           <form id="composer">
             <div class="composer-box">
               <textarea id="input" rows="1" placeholder="Ask Lychnos…  (Enter to send, Shift+Enter for a new line)"></textarea>
@@ -74,7 +75,7 @@
                 <div class="composer-tools">
                   <button id="attach" type="button" class="chip" title="Attach files or images (or drop them on the window, or paste an image).&#10;&#10;Attached files are only read, never run, and are opened in an isolated helper with no network or access to your files. Their content isn't checked by Lychnos: text inside a file can try to mislead the AI, so be careful with files from unknown sources.">📎 Attach</button>
                   <span class="chip-sep"></span>
-                  <button id="code-toggle" type="button" class="chip" aria-pressed="false" title="Coding chat: answered by the model chosen for coding in Setup. Click to turn on for this chat.">&lt;/&gt; Code</button>
+                  <button id="code-toggle" type="button" class="chip" aria-pressed="false" title="Coding chat: answered by a coding model, and you can add a project folder for the AI to read. Click to turn on for this chat.">&lt;/&gt; Code</button>
                   <button id="image-toggle" type="button" class="chip" aria-pressed="false" title="Create or edit an image: your message is the description of the picture (or of the change). Click to turn on.">🎨 Image</button>
                   <select id="image-shape" class="chip image-shape hidden" title="Shape of the image"><option value="square">Square</option><option value="wide">Wide</option><option value="tall">Tall</option></select>
                   <button id="web-toggle" type="button" class="chip" aria-pressed="false" title="Web search is off: the AI only uses what it already knows. Click to let it search the internet.">🌐 Web</button>
@@ -154,8 +155,18 @@
                 <b>Reading images</b> needs a model that can see images: many text models can't. Choose one in
                 Setup → Models for each task → <i>Reading images</i>. Reading an image is different from creating one.</dd>
               <dt>&lt;/&gt; Code</dt>
-              <dd>For programming: writing, explaining or fixing code. The chat is answered by your coding model with
-                instructions for complete, runnable code. It can't see your project's files: paste or attach the code.</dd>
+              <dd>For programming: writing, explaining or fixing code. A line above the message box then shows which
+                model answers. A coding model is used when one is installed, even if you chose none in Setup; without
+                one your chat model answers, and the line offers to get a coding model.</dd>
+              <dt>📁 Project folder (in a coding chat)</dt>
+              <dd>In that line, <b>Add project folder</b> lets you choose the folder of one project. In this chat the AI
+                can then <b>list, read and search</b> its files to answer ("where is the login handled?", "explain this
+                file", "why does this error happen?"). It can only look inside that folder, and it <b>cannot change
+                files or run anything</b>: changes are shown as code for you to apply. Files that usually hold passwords
+                or keys (such as <code>.env</code>) are never read, and web search is not used in such a chat, also after the folder is removed. The chat
+                shows every file it read and every search it made. A project folder needs a coding model, because general models guess too
+                much about code they have not read. Check what it says against the code: local models make mistakes.
+                The ✕ beside the folder removes it from the chat; turning Code off does too.</dd>
               <dt>🎨 Image</dt>
               <dd>Your message becomes the description of a <b>picture to create</b> (choose Square, Wide or Tall).
                 To <b>edit</b> a picture, attach it (or use ✏️ Edit on a picture in the chat) and describe the change,

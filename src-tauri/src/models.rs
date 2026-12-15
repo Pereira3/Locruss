@@ -321,6 +321,22 @@ pub fn recommend(role: Role, hw: &Hardware, build: Option<&Build>) -> Option<Str
     best_quality(scored)
 }
 
+/// The best installed model for a role on this PC, by the same rule as the recommendation. Used when
+/// the user chose none for the role: a coding chat is answered by a coding model when one is there.
+pub fn best_installed(paths: &Paths, role: Role, hw: &Hardware, build: Option<&Build>) -> Option<String> {
+    let gpu = build.is_some_and(|b| b.uses_gpu) && hw.best_gpu().is_some();
+    let scored = all(paths).into_iter().filter_map(|m| {
+        let pair = match role {
+            Role::Chat => [m.gpu_score, m.cpu_score],
+            Role::Coding => m.coding_score.unwrap_or_default(),
+            Role::Vision => m.vision_score.unwrap_or_default(),
+        };
+        let score = if gpu { pair[0] } else { pair[1] };
+        (score > 0 && is_installed(paths, &m.id)).then(|| (score, fit(m.need_gb, hw, build, m.moe).0, m.id))
+    });
+    best_quality(scored)
+}
+
 /// The best-quality choice among those that run well (low or medium demand); if none does, the best
 /// one that still works (high demand). Never one that is too big.
 pub fn best_quality<T>(choices: impl Iterator<Item = (u32, Fit, T)>) -> Option<T> {

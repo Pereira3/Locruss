@@ -7,10 +7,92 @@ because it records the design and security decisions behind each feature. Newest
 
 | Version | What |
 |---|---|
+| Not yet released | Coding chats can read a project folder (coding coworker, step 1) |
 | 0.1.3 (2026-12-14) | Guide tab and corner messages; importing a model file; split models from a Hugging Face link; Excel, PowerPoint and OpenDocument attachments; scanned PDFs as page images; choosing PDF pages; engine updates and re-check of engine files; DuckDuckGo pacing; a second, smaller editing model |
 | 0.1.2 (2026-12-06) | Editing images (FLUX.2 [klein] 4B); demand ratings; fewer model switches |
 | 0.1.1 (released 2026-12-06; in-app update from 0.1.0 verified on another PC) | Attachments (files and images) read in an isolated sandbox; model roles (a model per task); creating images (stable-diffusion.cpp) with memory safeguards; coding chats with their own model and instructions; search across chats; tokens/second; model Verify; more security hardening; redesigned chat bar and Setup |
 | 0.1.0 | Engine install + recommendation, model download, memory/context safeguards, streaming chat, web search with prompt-injection defences, custom models from Hugging Face, signed in-app updates |
+
+## Not yet released (from 2026-12-15)
+
+### Whole-app review (2026-12-15)
+One independent reviewer read the whole app for privacy leaks, injection, the sandboxes, downloads and data
+safety (not reached: the file parsers inside the sandboxed reader, parts of `images.rs`, `hardware.rs`,
+`context.rs` and `gguf.rs`, the catalog's contents). No high finding. Fixed:
+- **Split models are joined in the sandbox.** `llama-gguf-split --merge` reads the parts with llama.cpp's own
+  reader and ran with the user's rights and network; that went against "a model file is never read by engine
+  code outside the sandbox". It now runs through `sandbox::start` (reads the engine folder and the parts'
+  folder, writes only to a work folder, 8 GB, no network), and there is no join without the sandbox. An import
+  of split parts first copies them into `models/<id>.parts`, so the sandbox is never let into a folder of the
+  user's. Tried in the app with a small public split model: from a link, and as an import of four parts
+  through the file dialog; both joined, verified and left nothing behind.
+- **A tool call is only run in a step that offered tools** (see below): with web search off, a call the model
+  writes anyway is dropped.
+- **A failed answer is recorded in the chat** ("*(No answer: …)*") instead of leaving the user's message with
+  nothing after it, which some models refuse in the next message; the window then shows the chat as saved.
+- **Smaller:** a character split across two pieces of a streamed answer is no longer damaged; deleting the chat
+  that is being answered no longer leaves the window on a deleted chat; opening two chats quickly cannot show
+  one under the other's id; exporting a chat with a damaged date no longer ends the app; a folder chosen for a
+  new chat is dropped when the first action is an image.
+- **Known and left (low):** the same "deleted while being made" case for images; a link's confirmation shows the
+  address as written (look-alike letters included); sandboxed programs inherit the user's environment variables
+  apart from engine settings (they have no network to send them).
+
+### Coding coworker, step 1: reading a project
+- **One button.** `</> Code` makes the chat a coding chat; a line above the message box then shows the model
+  that answers and the project folder (*Add project folder*, or the folder's name with a ✕). The line is a row
+  of its own, below tips, errors, the Switch question and attached files, so none of them covers it.
+- **Which model answers.** A coding chat goes to the coding model chosen in Setup, else to the best coding
+  model installed (same rule as the recommendation). Without one the chat model answers and the line offers
+  *Get a coding model*. **A project folder needs a coding model** (decided 2026-12-15): in the trial the general
+  model twice concluded "this is not in the project" after looking in the wrong place. In a project chat the
+  "keep the loaded model" question is not asked.
+- **Tools** (`project.rs`): `list_files`, `read_file` (numbered lines, in parts), `search_files` (plain text, not
+  case-sensitive). Results are fenced as untrusted text. No web tools in a project chat.
+- **Limits.**
+  - Paths are relative, without `..`, drive letters or device names; the real path (links resolved) must be
+    inside the project folder, and a search never follows links.
+  - Never read: files that usually hold passwords or keys (`.env`, `*.pem`, `*.key`, `id_rsa`, `.npmrc`,
+    `credentials.json`, `secrets.*` and similar), binary files, files over 2 MB.
+  - Not accepted as a project folder: a whole drive, a network folder, a link, Windows and program folders, the
+    user's profile and its personal folders as such (Documents, Desktop, Downloads…), anything under AppData,
+    and Lychnos's own data or program folder. The folder is checked again at every message.
+  - A search stops after 60 lines, 6,000 files or 12 seconds; one result is at most 8,000 characters, and the
+    total per answer follows the context size.
+- **Against guessing** (found in the trial: the model answered without looking, invented names and then repeated
+  itself): the first step of an answer must be a tool call; an answer written without looking is set aside as
+  thought process and the model is sent back to look, once; text written before a tool call is not part of the
+  answer; one step is at most 2,500 tokens; up to 14 steps per answer.
+- **Independent review (2026-12-15):** no way was found for the model's text to read outside the project folder
+  or to reach the web in a project chat. Fixed from it:
+  - a project chat is never handed to the model for reading images (a new picture is refused unless the coding
+    model can see);
+  - a search now also ends after 60,000 entries or 12 seconds when the project is mostly folders or skipped files;
+  - a chat that has read a project keeps web search off after the folder is removed, since its answers quote
+    the files;
+  - not accepted as a project: personal folders wherever Windows or OneDrive keeps them, settings folders of
+    other programs in the profile (anything inside a folder there whose name starts with a dot: `.ssh`, `.aws`, `.config`…), and folders inside `.git`, `.ssh`, `.aws`,
+    `.azure`, `.gnupg`, `.kube` or `.docker`; nothing inside such folders is listed, read or searched
+    (`.git/config` can hold a token);
+  - more files of keys are never read (`credentials`, `.envrc`, Terraform state and variables, `.ppk`, `.ovpn`,
+    `known_hosts`, `client_secret*`, `service-account*` and others);
+  - the folder must still be the one chosen (not another reached through a link put in its path); turning
+    coding off always removes the folder; an answer written in the same step as one more look is kept; a file
+    is read with a limit of its own; the window ignores a folder chosen while another chat was opened.
+- **Second review, of those fixes (2026-12-15):** no high finding. Fixed: a tool call is only run in a step
+  that offered tools (so a chat with web off, or one that read a project, cannot search even if the model writes
+  the call); an unknown tool is saved under a fixed kind; the model is told when web cannot be turned on in a
+  chat; a private key under any file name is not read (`-----BEGIN … PRIVATE KEY-----`); example files such as
+  `.env.example`, and source files named like `service_account.py`, are readable again; one very large folder is
+  not read whole.
+- **Known and left (low):** file names reach the model outside the fence (one line, no line breaks); Stop takes
+  effect after a running search ends (12 seconds at most); in a cloud-synced project a search opens online-only
+  files, which makes the sync program download them; a folder chosen for a new chat stays remembered until the
+  next new chat when the first message fails; a message sent in the instant a folder is being linked can be
+  answered by the chat model once.
+- **Trial (2026-12-15, six questions on a copy of this code, 16K context):** with Qwen3-Coder 30B-A3B: looked
+  first 6 of 6, nothing invented, no repetition; 3 fully right, 1 with a wrong detail, 2 incomplete and saying so.
+  With the general Qwen3 30B-A3B: 3 right, 1 with a wrong detail, 2 wrong conclusions.
 
 ## 0.1.3 (2026-12-09 to 2026-12-14)
 - **Scrolling up while an answer is being written works** (bug in 0.1.2 and before): any scroll that stayed within
