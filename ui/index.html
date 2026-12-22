@@ -89,7 +89,10 @@
                   <select id="image-shape" class="chip image-shape hidden" title="Shape of the image"><option value="square">Square</option><option value="wide">Wide</option><option value="tall">Tall</option></select>
                   <button id="web-toggle" type="button" class="chip" aria-pressed="false" title="Web search is off: the AI only uses what it already knows. Click to let it search the internet.">🌐 Web</button>
                 </div>
-                <button id="send" class="btn primary send-btn" type="submit">Send</button>
+                <div class="composer-right">
+                  <button id="mic" type="button" class="mic-btn" aria-pressed="false" aria-label="Speech to text" title="Speech to text"></button>
+                  <button id="send" class="btn primary send-btn" type="submit">Send</button>
+                </div>
               </div>
             </div>
           </form>
@@ -182,7 +185,7 @@
                 e.g. “make it night”. Editing needs an image model that can edit: some can only create
                 (Setup → Models for each task → <i>Editing images</i>).</dd>
               <dt>🌐 Web</dt>
-              <dd>Lets the AI search the internet and read pages for this chat. Off by default.</dd>
+              <dd>Lets the AI search the internet and read pages for this chat. Off by default. Each search is shown to you first, and is only sent if you allow it.</dd>
             </dl>
             <p>A button that is on is coloured. <b>Enter</b> sends, <b>Shift+Enter</b> adds a line, the red
               <b>Stop</b> button interrupts.</p>
@@ -191,6 +194,10 @@
               the AI writes is ever sent or run on its own.</p>
             <p class="muted small">While an answer arrives the chat follows it; scroll up to stop following, and use the
               ↓ button to return. Tips and errors about the message bar appear right above it, other messages in the top right corner; errors stay until you close them.</p>
+            <p><b>Dictation:</b> set it up once in Setup → AI engines → Speech engine, then click the microphone in the message box, speak, and click it again.
+              The text appears in the message box so you can check it before sending. Your voice never leaves this PC and the
+              recording is not kept. The first time you are asked to allow the microphone; “Forget microphone permission” in that
+              Setup card takes the answer back. Windows lists this use as “Microsoft Edge WebView2”.</p>
             <p><b>Window and colours:</b> the bar at the top moves the window (drag it; double-click to maximise).
               Settings → Preferences → Theme switches between Gray, Dark and Light.</p>
           </div>
@@ -211,8 +218,8 @@
           </div>
           <div class="card">
             <h2>AI engines</h2>
-            <p class="muted small">An engine is the program that runs AI models. Locruss uses two, because text models and
-              image models work in completely different ways.</p>
+            <p class="muted small">An engine is the program that runs AI models. Locruss uses one for text and one for
+              images, because those models work in completely different ways, and an optional third one for dictation.</p>
             <div class="engine-groups">
               <section class="engine-group text">
                 <header><span class="eg-icon">💬</span><div><b>Text engine</b><div class="muted small">Chat, coding, reading files and images</div></div></header>
@@ -223,6 +230,10 @@
                 <header><span class="eg-icon">🎨</span><div><b>Image engine</b><div class="muted small">Creating and editing images · optional</div></div></header>
                 <div id="image-engine-rec"></div>
                 <div id="image-engines"></div>
+              </section>
+              <section class="engine-group speech">
+                <header><span class="eg-icon">🎤</span><div><b>Speech engine</b><div class="muted small">Dictation: speak instead of typing · optional</div></div></header>
+                <div id="speech-setup"></div>
               </section>
             </div>
           </div>

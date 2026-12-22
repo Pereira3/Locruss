@@ -40,6 +40,12 @@ pub struct Settings {
     pub check_updates: bool,
     /// "gray" (the default), "dark" or "light".
     pub theme: String,
+    /// Dictation: the speech model in use, and the language spoken ("auto" or a code such as "pt").
+    pub speech_model: Option<String>,
+    pub speech_language: String,
+    /// The user agreed that engines may run without the Windows sandbox on this PC, where they
+    /// can't run inside it (asked once, with what it means; taken back in Setup).
+    pub run_without_sandbox: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +67,9 @@ impl Default for Settings {
             searxng_url: String::new(),
             check_updates: false,
             theme: "gray".into(),
+            speech_model: None,
+            speech_language: "auto".into(),
+            run_without_sandbox: false,
         }
     }
 }

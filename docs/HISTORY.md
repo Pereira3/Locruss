@@ -13,6 +13,85 @@ because it records the design and security decisions behind each feature. Newest
 | 0.1.1 (released 2026-12-06; in-app update from 0.1.0 verified on another PC) | Attachments (files and images) read in an isolated sandbox; model roles (a model per task); creating images (stable-diffusion.cpp) with memory safeguards; coding chats with their own model and instructions; search across chats; tokens/second; model Verify; more security hardening; redesigned chat bar and Setup |
 | 0.1.0 | Engine install + recommendation, model download, memory/context safeguards, streaming chat, web search with prompt-injection defences, custom models from Hugging Face, signed in-app updates |
 
+## Not yet released (from 2026-12-16)
+
+### Dictation: speech to text (2026-12-16)
+- **What:** a 🎤 button in the chat. Click, speak, click again: the text is put in the message box (not sent).
+  Set up once in Setup → AI engines → Speech engine (engine 9 MB, Base model 148 MB or Small 488 MB).
+- **How:** whisper.cpp's `whisper-cli.exe` (MIT), from its GitHub releases with the published fingerprint, as a third
+  engine kind. Models from whisper.cpp's own Hugging Face repository at a fixed revision, checked against fingerprints
+  kept in the code. The window records with the browser's recorder, converts to plain 16 kHz samples and hands only
+  those over; Locruss writes the sound file itself, so the engine never parses a file from elsewhere.
+- **Security and privacy decisions:** the speech engine runs only in the Windows sandbox (no fallback outside it:
+  it needs no graphics card, so there is no reason for one); the recording lives in a work folder that is deleted
+  when the text is back and at the next start if Locruss crashed; two minutes at most; language codes and sizes
+  are checked before anything runs. The browser's own speech recognition was rejected: it sends the voice online.
+- **Tried:** a sentence spoken by Windows' offline voice (6 s) came back word for word in about 1 s with the Base
+  model, through the sandbox. The button was tried with the browser's stand-in microphone (a test tone), which
+  correctly gave "Nothing was heard". The real microphone and Windows' permission question were not exercised.
+- **Also:** a download whose connection is cut before anything arrives is retried twice (seen on a network that
+  resets some connections).
+- **Microphone permission:** the window asks once whether the page may use the microphone and remembers the answer.
+  *Forget microphone permission* (Setup → Speech engine) resets it through the window component's own interface;
+  a block is forgotten at once, so the next click on 🎤 asks again. Windows lists these accesses under
+  "Microsoft Edge WebView2", the component Locruss's window is drawn with. New dependencies in name only:
+  `webview2-com` and `windows-core`, both already part of Tauri.
+- **Review (one independent reviewer, 2026-12-16):** no high finding; argument handling, the sandbox use and the
+  engine-kind guards were found correct. Fixed: a second click while the microphone question was open could leave
+  the microphone on; a recording stopped by the two-minute limit was refused as too long; making an image deleted a
+  running dictation's work folder; the engine's text file is now read only if it is a real file and only its
+  beginning; the recording's folder is deleted on every way out (a failure to delete is reported); "Delete
+  everything" stops a running dictation; the speech engine is not updated or removed mid-dictation; *Forget* and
+  *Remove dictation* discard a running recording instead of writing it out; clearer messages for a busy microphone
+  or a closed question.
+- **Second review (2026-12-16):** no high finding. Fixed: the engine was run once outside the sandbox with `--help`
+  as its install test, against what the documents said: the speech engine is now not run at install at all (its
+  first use, in the sandbox, is its test); a block is forgotten automatically once only, then the Windows switch
+  is named; leaving the chat page or opening another chat ends a recording and discards it; dictation can't start
+  while a question about the model is open; clearing the images folder waits for a running dictation; an empty
+  recording gets the "too short" message; Forget/Remove also cancel a recording that is still being asked about;
+  the work folder's deletion is tried once, and counts as done only when the whole folder is gone. These fixes
+  compile and the automated tests pass, but no automated test covers them and they were not reviewed again.
+- **Known:** the Speech card offers no engine update button (the update check and command already cover the speech
+  engine; only the button is missing). *Remove dictation* and setting it up again gets the newest engine.
+- **Later:** reading answers aloud; hands-free conversation.
+
+### Whole-app review (2026-12-16)
+One independent reviewer read everything except the dictation code. No high finding; `paths.rs`, `sandbox.rs`,
+the web fetch rules, the local relay's key check, the project-folder limits, the window's HTML handling and the
+release workflow were read in full and found sound.
+- **Fixed:**
+  - Sandboxed programs (both engines, the model joiner, the speech engine) now get only the environment variables
+    Windows programs and graphics drivers need, not the user's whole environment: tokens and keys other tools keep
+    there are out of reach of a model file that took an engine over.
+  - A web search is at most 200 characters.
+  - A model file name with an accented letter in a particular place closed the app when it was added.
+  - The local relay to the chat engine handles at most 64 connections at once and no longer closes the app if a
+    thread can't be made.
+  - An engine is not removed while it is being installed or a model is being downloaded or added; a model is not
+    deleted while it is downloading.
+  - The name of a file or path in the sentence that introduces untrusted content is cleaned and shortened.
+- **Recorded in the roadmap, not done:** approval before each web search; asking before a user-added model runs
+  without the sandbox; where the record of an engine's files is kept; two timing cases (the carry-over's Continue,
+  Delete everything).
+- These fixes were not reviewed again.
+
+### Decided after the review (2026-12-22)
+- **Each web search is approved first.** With 🌐 Web on, the model's search is shown (the exact words) with
+  *Search*, *Search, and don't ask again in this chat* (kept until Locruss is closed) and *Don't search*. Nothing is
+  sent before the answer; Stop counts as no. Pages need no question of their own: they can only be opened from the
+  results of an approved search or from a link the user wrote.
+- **No engine runs without the sandbox unless the user agreed.** Where an engine can't be started in the sandbox,
+  a dialog says what the sandbox is, why it could not be used (usually the graphics driver) and what running
+  without it means, and asks once. The answer is a setting; *Ask me again* in Setup takes it back. This path can't
+  be reached on the development PC (the sandbox works there), so the dialog itself was not seen.
+- **Update button for the speech engine** in its Setup card, filled by *Check for engine updates*.
+- **Review of these three (one reviewer):** no way found to reach a search without the question, or to turn the
+  sandbox permission on from the window. Fixed: the question could be wiped by the next repaint (two searches in
+  one step), leaving the answer waiting; the keyboard is no longer moved to *Search*; invisible characters are
+  removed from a search, so what is shown is what is sent. Tried in the app before these last fixes: a real
+  dictation, *Don't search* and *Search*.
+
 ## 0.2.0 (2026-12-15)
 
 ### Renamed to Locruss (2026-12-15)

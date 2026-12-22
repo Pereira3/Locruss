@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 /// The user-facing data subfolders. Each one can be opened or wiped from Settings.
 pub const FOLDERS: &[(&str, &str)] = &[
     ("chats", "Chats (with their files and created images)"),
-    ("images", "Image work files (temporary)"),
+    ("images", "Image and dictation work files (temporary)"),
     ("uploads", "Attachments not sent yet"),
     ("models", "Models"),
     ("engines", "AI engines"),

@@ -74,14 +74,23 @@ fn search_client() -> &'static reqwest::Client {
 /// Removes search-engine shortcuts that turn a search into a jump to another site:
 /// "!bang" commands (DuckDuckGo, SearXNG) and DuckDuckGo's leading "\" ("I'm feeling lucky").
 pub fn safe_query(query: &str) -> String {
-    query
+    // What is sent is what the user is shown: nothing invisible rides along.
+    crate::untrusted::strip_invisible(query)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
         .replace('!', " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .trim_start_matches(['\\', '/', ' '])
-        .to_string()
+        .chars()
+        .take(MAX_QUERY) // a search is a few words: never a way to send a whole text somewhere
+        .collect()
 }
+
+/// The longest search Locruss sends to a search provider.
+pub const MAX_QUERY: usize = 200;
 
 fn no_redirect(resp: reqwest::Response, provider: &str) -> Result<reqwest::Response> {
     if resp.status().is_redirection() {
@@ -610,6 +619,8 @@ mod tests {
         assert_eq!(safe_query(r"\ rust tauri"), "rust tauri"); // leading backslash = "I'm feeling lucky"
         assert_eq!(safe_query("  llama.cpp   release  "), "llama.cpp release");
         assert!(!safe_query("!!g test").contains('!'));
+        assert_eq!(safe_query(&"word ".repeat(500)).chars().count(), MAX_QUERY);
+        assert_eq!(safe_query("rust\u{200b}\u{202e} news\u{7}\ttoday"), "rust news today");
     }
 
     /// Names that look public but point to this PC must not be readable (checked at connect time).

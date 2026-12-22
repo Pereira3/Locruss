@@ -346,6 +346,9 @@ pub enum ChatEvent {
     Reasoning { text: String },
     /// A web action started (`running`) or finished.
     Tool { tool: ToolUse, running: bool },
+    /// The model wants to search the web: the window shows the search and asks before it is sent
+    /// (answered with `answer_search`).
+    Ask { id: String, query: String },
     /// What was written so far in this answer was said before looking at the project: it is not
     /// part of the answer (the window moves it to the thought process).
     Aside,
@@ -576,6 +579,51 @@ impl AllowedPages {
     }
 }
 
+/// The search waiting for the user's answer (one answer is written at a time): its id, and where
+/// the answer goes as (allowed, don't ask again in this chat).
+static ASKING: std::sync::Mutex<Option<(String, tokio::sync::oneshot::Sender<(bool, bool)>)>> = std::sync::Mutex::new(None);
+/// Chats in which the user chose not to be asked again, until Locruss is closed.
+static NO_ASK: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The user's answer to a search shown for approval. An id that is not the one waiting is ignored.
+pub fn answer_search(id: &str, allow: bool, always: bool) {
+    let mut asking = ASKING.lock().unwrap();
+    if asking.as_ref().is_some_and(|(waiting, _)| waiting == id) {
+        if let Some((_, answer)) = asking.take() {
+            let _ = answer.send((allow, allow && always));
+        }
+    }
+}
+
+/// Shows a search to the user and waits for the answer. Nothing is sent anywhere before it; Stop
+/// counts as "no".
+async fn may_search(chat_id: &str, query: &str, channel: &Channel<ChatEvent>, cancel: &AtomicBool) -> bool {
+    if NO_ASK.lock().unwrap().iter().any(|c| c == chat_id) {
+        return true;
+    }
+    let (id, (tx, mut rx)) = (crate::untrusted::nonce(), tokio::sync::oneshot::channel());
+    *ASKING.lock().unwrap() = Some((id.clone(), tx));
+    if channel.send(ChatEvent::Ask { id, query: query.to_string() }).is_err() {
+        *ASKING.lock().unwrap() = None;
+        return false;
+    }
+    let answer = loop {
+        tokio::select! {
+            a = &mut rx => break a.unwrap_or((false, false)),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    break (false, false);
+                }
+            }
+        }
+    };
+    *ASKING.lock().unwrap() = None;
+    if answer.1 {
+        NO_ASK.lock().unwrap().push(chat_id.to_string());
+    }
+    answer.0
+}
+
 /// Runs one tool call; returns what to show the user and what to give the model.
 async fn run_tool(
     settings: &Settings,
@@ -583,6 +631,8 @@ async fn run_tool(
     allowed: &mut AllowedPages,
     project: Option<(&std::path::Path, usize)>,
     channel: &Channel<ChatEvent>,
+    chat_id: &str,
+    cancel: &AtomicBool,
 ) -> (ToolUse, String) {
     let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
     if let Some((root, room)) = project {
@@ -622,6 +672,13 @@ async fn run_tool(
         }
     };
     let mut tool = ToolUse { kind: kind.into(), input: input.clone(), ok: true, detail: String::new(), sources: vec![] };
+    // A search leaves this PC: the user sees it and decides first. (Pages are only ever opened from
+    // the results of an approved search, or from a link the user gave.)
+    if kind == "search" && !input.is_empty() && !may_search(chat_id, &input, channel, cancel).await {
+        tool.ok = false;
+        tool.detail = "not sent: you chose not to search".into();
+        return (tool, "The user did not allow this web search, so nothing was sent. Do not try to search again in this answer: answer from what you know and say plainly that you could not check the web.".into());
+    }
     let _ = channel.send(ChatEvent::Tool { tool: tool.clone(), running: true });
 
     let result = if kind == "search" {
@@ -922,7 +979,7 @@ async fn send_inner(
                 "Skipped: too many tool calls in one turn.".to_string()
             } else {
                 let project = project_root.as_deref().map(|root| (root, project_room));
-                let (tool, result) = run_tool(settings, call, &mut allowed, project, channel).await;
+                let (tool, result) = run_tool(settings, call, &mut allowed, project, channel, &chat.id, &cancel).await;
                 tools.push(tool);
                 result
             };

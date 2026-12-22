@@ -66,6 +66,21 @@ pub fn is_engine_setting(name: &str) -> bool {
         || matches!(n.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY")
 }
 
+/// What a sandboxed program gets of Locruss's own environment: only what Windows programs and
+/// graphics drivers need. Everything else (tokens, keys and paths that other tools keep in
+/// environment variables) stays out of reach of a model file that took the engine over.
+pub fn sandbox_env(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    !is_engine_setting(name)
+        && (matches!(
+            n.as_str(),
+            "SYSTEMROOT" | "SYSTEMDRIVE" | "WINDIR" | "PATH" | "PATHEXT" | "COMSPEC" | "TEMP" | "TMP" | "OS"
+                | "NUMBER_OF_PROCESSORS" | "PROGRAMDATA" | "PROGRAMFILES" | "PROGRAMFILES(X86)" | "PROGRAMW6432"
+                | "COMMONPROGRAMFILES" | "COMMONPROGRAMFILES(X86)" | "COMMONPROGRAMW6432" | "ALLUSERSPROFILE" | "PUBLIC"
+                | "DRIVERDATA" | "USERPROFILE" | "LOCALAPPDATA" | "APPDATA" | "HOMEDRIVE" | "HOMEPATH"
+        ) || ["PROCESSOR_", "VK_", "CUDA_", "NVIDIA_", "DISABLE_LAYER_", "ENABLE_LAYER_", "OMP_"].iter().any(|p| n.starts_with(p)))
+}
+
 pub struct Server {
     child: tokio::sync::Mutex<Option<Engine>>,
     port: Mutex<u16>,
@@ -222,13 +237,27 @@ fn relay(listener: std::net::TcpListener, sock: PathBuf, key: String, stop: Arc<
         return;
     }
     let Ok(port) = listener.local_addr().map(|a| a.port()) else { return };
+    let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((client, _)) => {
-                let (sock, key) = (sock.clone(), key.clone());
-                std::thread::spawn(move || {
-                    let _ = pass_on(client, &sock, &key, port);
+                // A limited number at a time, and a thread that can't be made is a refused
+                // connection, never a crash: another program on this PC can't wear Locruss out.
+                if open.load(Ordering::SeqCst) >= 64 {
+                    continue;
+                }
+                let (sock, key, open) = (sock.clone(), key.clone(), open.clone());
+                open.fetch_add(1, Ordering::SeqCst);
+                let made = std::thread::Builder::new().spawn({
+                    let open = open.clone();
+                    move || {
+                        let _ = pass_on(client, &sock, &key, port);
+                        open.fetch_sub(1, Ordering::SeqCst);
+                    }
                 });
+                if made.is_err() {
+                    open.fetch_sub(1, Ordering::SeqCst);
+                }
             }
             Err(_) => std::thread::sleep(Duration::from_millis(15)),
         }
@@ -406,7 +435,7 @@ impl Server {
             readable.push(p);
         }
         // No memory cap of its own (the check before loading decides what fits), as before.
-        let mut running = crate::sandbox::start(&a.engine.server_exe(), &refs, &a.engine.bin_dir, &readable, dir, 1usize << 44, |name| !is_engine_setting(name), &[("LLAMA_API_KEY", key)])
+        let mut running = crate::sandbox::start(&a.engine.server_exe(), &refs, &a.engine.bin_dir, &readable, dir, 1usize << 44, sandbox_env, &[("LLAMA_API_KEY", key)])
             .map_err(|e| format!("{e:#}"))?;
         // From here on a model file is read inside the sandbox: this engine is never run outside it again.
         self.sandboxed_once.store(true, Ordering::SeqCst);
@@ -575,7 +604,12 @@ impl Server {
                 *self.boxed.lock().unwrap() = None; // nothing was started
                 bail!("The engine could not be started in the Windows sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the engine in Setup and install it again.");
             }
-            Err(_) => {
+            Err(why) => {
+                // Never without the sandbox unless the user was told what that means and agreed.
+                if !tokio::task::block_in_place(|| crate::ask_without_sandbox(app, &why)) {
+                    *self.boxed.lock().unwrap() = None; // nothing was started
+                    bail!("The AI engine was not started: it can't run in the Windows sandbox on this PC ({why}), and you chose not to run it without one.");
+                }
                 let port = free_port()?;
                 let mut cmd = Command::new(a.engine.server_exe());
                 keep_engine_private(&mut cmd);
@@ -922,6 +956,11 @@ mod tests {
         // What Windows programs need stays.
         for name in ["PATH", "SystemRoot", "TEMP", "USERPROFILE", "LOCALAPPDATA", "CUDA_PATH", "VK_ICD_FILENAMES"] {
             assert!(!is_engine_setting(name), "{name} must be kept");
+            assert!(super::sandbox_env(name), "{name} must reach a sandboxed engine");
+        }
+        // A sandboxed engine gets nothing else: no tokens or keys of other tools.
+        for name in ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "NPM_TOKEN", "SSH_AUTH_SOCK", "HF_TOKEN", "USERNAME", "MY_SECRET"] {
+            assert!(!super::sandbox_env(name), "{name} must not reach a sandboxed engine");
         }
     }
 }

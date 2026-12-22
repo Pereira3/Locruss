@@ -46,6 +46,11 @@ See also **Known limitations** at the end.
 - Editing: painting a mask
   to change only part of a picture (`--mask`); several reference pictures at once (FLUX.2 supports it).
 
+### Voice
+- **Dictation** (speech to text) is built, not yet released.
+- Reading answers aloud, with Windows' own offline voices first.
+- Hands-free conversation, only if the two above feel good in use.
+
 ### Engines
 - Experimental builds (ROCm, SYCL, OpenVINO) are hidden behind "Show advanced options" and never recommended.
   Benchmark the Intel ones (SYCL, OpenVINO) against Vulkan on the same model (tokens/second, load time,
@@ -74,8 +79,15 @@ See also **Known limitations** at the end.
   "latest" at an older signed release: delete releases with known vulnerabilities); Windows/WebView2 crash dumps
   follow Windows' diagnostic settings; web pages can detect that an engine is running on localhost (but can't use
   it).
-- Both engines run in a Windows sandbox with no network where the graphics driver works in it (otherwise they
-  run as before; Setup says which). Re-check the engines' options whenever their version is updated.
+- Both engines run in a Windows sandbox with no network where the graphics driver works in it (otherwise the
+  user is asked once, with what it means, before they run without it; Setup says which). Re-check the engines' options whenever their version is updated.
+- **From the whole-app review of 2026-12-16, waiting for a decision:**
+  - *The record of an engine's files* is kept inside the engine's folder. Anything able to change the engine's
+    files could rewrite it wherever it is kept, so moving it gains little (a residual risk, like the ones above).
+  - *Carry-over from Lychnos:* a message or download started while Continue waits for the old program to be
+    removed can write into a folder under the old name. Block new work for the whole step.
+  - *Delete everything* can stop part-way if a file is still open (chats gone, the rest left); wait until the
+    engines have really stopped, and retry.
 - An engine installed before 0.1.3 has its files recorded the first time it is used after the update, as they
   are at that moment (it cannot be compared with how it was first installed).
 - The image engine's memory cap only counts its own private memory (not mapped files or shared GPU memory); the
@@ -200,5 +212,6 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
 - Revisit only if a clean, official way to get a video's content appears. Users can still paste a transcript or
   notes into the chat and ask for a summary.
 
-### Coding chats can't see your files
-- Until the coding coworker exists, paste the code (or attach the files with 📎) into the chat.
+### Coding chats can read your project, not change it
+- With a project folder added, a coding chat can list, read and search its files. It cannot change files or run
+  commands yet (coworker step 2): copy the proposed code into your files yourself.

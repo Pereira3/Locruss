@@ -40,7 +40,7 @@ pub fn split_of(file_name: &str) -> Option<(String, u32, u32)> {
     let (prefix, tail) = stem.split_at(cut);
     let t = tail.as_bytes();
     let digits = |r: std::ops::Range<usize>| t[r].iter().all(u8::is_ascii_digit);
-    if prefix.is_empty() || t[0] != b'-' || &tail[6..10] != "-of-" || !digits(1..6) || !digits(10..15) {
+    if prefix.is_empty() || t[0] != b'-' || t[6..10] != *b"-of-" || !digits(1..6) || !digits(10..15) {
         return None;
     }
     Some((prefix.to_string(), tail[1..6].parse().ok()?, tail[10..15].parse().ok()?))
@@ -181,7 +181,7 @@ pub async fn join(app: &AppHandle, tool: &Path, first: &Path, dest: &Path, total
         let args = [std::ffi::OsString::from("--merge"), first.as_os_str().to_os_string(), out.as_os_str().to_os_string()];
         let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
         // Memory: the tool holds one tensor at a time; 8 GB is far above the largest.
-        crate::sandbox::start(tool, &refs, &bin, &[&bin, &parts], &work, 8 << 30, |name| !crate::server::is_engine_setting(name), &[])
+        crate::sandbox::start(tool, &refs, &bin, &[&bin, &parts], &work, 8 << 30, crate::server::sandbox_env, &[])
     };
     let mut running = match started {
         Ok(r) => r,

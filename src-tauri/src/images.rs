@@ -272,9 +272,21 @@ pub fn delete(paths: &Paths, id: &str) -> Result<()> {
 
 /// Removes work folders left by an image that was being made when Locruss closed.
 pub fn clear_work(paths: &Paths) {
+    clear_work_but(paths, "");
+}
+
+/// The same before an image is made, leaving a dictation that is running at that moment alone.
+pub fn clear_image_work(paths: &Paths) {
+    clear_work_but(paths, "work-speech-");
+}
+
+fn clear_work_but(paths: &Paths, keep: &str) {
     let Ok(entries) = std::fs::read_dir(paths.folder("images")) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
+        if !keep.is_empty() && name.starts_with(keep) {
+            continue;
+        }
         // Only real folders named by Locruss (never following a link).
         if name.starts_with("work-") && e.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = std::fs::remove_dir_all(e.path());
@@ -460,6 +472,8 @@ pub async fn generate(
     // For an edit: the picture to change (a copy in `work`).
     reference: Option<&Path>,
     on_progress: impl Fn(Progress),
+    // Asked when the engine can't run in the sandbox: may it run without one?
+    without_sandbox: impl Fn(&str) -> bool,
     cancel: Arc<AtomicBool>,
 ) -> Result<PathBuf> {
     std::fs::create_dir_all(work.join("empty"))?;
@@ -473,6 +487,12 @@ pub async fn generate(
     let boxed = sandbox_works(paths, engine, work).await;
     if let (Err(why), true) = (&boxed, crate::engine::sandbox_proven(paths, &engine.id)) {
         bail!("The image engine could not be started in the Windows sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the image engine in Setup and install it again.");
+    }
+    if let Err(why) = &boxed {
+        // Never without the sandbox unless the user was told what that means and agreed.
+        if !tokio::task::block_in_place(|| without_sandbox(why)) {
+            bail!("The image was not made: the image engine can't run in the Windows sandbox on this PC ({why}), and you chose not to run it without one.");
+        }
     }
     if let Ok(mut last) = LAST_SANDBOX.lock() {
         *last = Some(boxed.clone());
@@ -494,7 +514,7 @@ pub async fn generate(
             &[&engine_dir(paths, engine), &model_dir],
             work,
             plan.memory_limit as usize,
-            |name| !crate::server::is_engine_setting(name),
+            crate::server::sandbox_env,
             &[],
         )
         .context("cannot start the image engine")?;
@@ -640,7 +660,7 @@ pub(crate) async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path
     let found = tokio::task::spawn_blocking(move || -> Result<()> {
         let outside = crate::engine::probe(&exe)?;
         let arg = std::ffi::OsString::from("--list-devices");
-        let mut r = crate::sandbox::start(&exe, &[arg.as_os_str()], &bin, &[&dir], &work, 2 << 30, |name| !crate::server::is_engine_setting(name), &[])?;
+        let mut r = crate::sandbox::start(&exe, &[arg.as_os_str()], &bin, &[&dir], &work, 2 << 30, crate::server::sandbox_env, &[])?;
         let (out, err) = (r.stdout.take().context("no output")?, r.stderr.take().context("no output")?);
         // Each stream is read on a thread of its own, so a full one can't stall the program and a
         // program that hangs can't stall this: the wait below has a limit.

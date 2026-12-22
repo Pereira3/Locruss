@@ -86,11 +86,23 @@ pub async fn download(
     }
     let mut have = fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
 
-    let mut req = http.get(url);
-    if have > 0 {
-        req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
-    }
-    let resp = req.send().await.with_context(|| format!("cannot reach {url}"))?;
+    // Some networks cut a new connection now and then: a connection that could not be made is
+    // tried again twice before giving up (nothing has been received at that point).
+    let mut tries = 0;
+    let resp = loop {
+        let mut req = http.get(url);
+        if have > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+        }
+        match req.send().await {
+            Ok(resp) => break resp,
+            Err(e) if e.is_connect() && tries < 2 && !cancel.load(Ordering::Relaxed) => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            Err(e) => return Err(e).with_context(|| format!("cannot reach {url}")),
+        }
+    };
     let status = resp.status();
     if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
         // The partial file is already complete.

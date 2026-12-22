@@ -225,13 +225,13 @@ details.reasoning .md { border-left: 2px solid var(--border); padding-left: 10px
 #composer { padding: 12px max(16px, calc((100% - 820px) / 2)) 16px; }
 .composer-box {
   background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
-  padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 10px 10px 10px; display: flex; flex-direction: column; gap: 8px;
   transition: border-color .15s;
 }
 .composer-box:focus-within { border-color: var(--accent); }
 #input {
   width: 100%; resize: none; font: inherit; color: var(--text); background: transparent;
-  border: none; padding: 2px 0; max-height: 220px; outline: none;
+  border: none; padding: 2px 6px; max-height: 220px; outline: none;
 }
 #input:disabled { cursor: not-allowed; }
 .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -250,7 +250,8 @@ details.reasoning .md { border-left: 2px solid var(--border); padding-left: 10px
 .chip.on:hover { background: color-mix(in srgb, var(--text) 85%, var(--bg)); color: var(--bg); }
 .chip-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
 select.chip { padding: 0 8px; color: var(--text); background: var(--panel-2); }
-.send-btn { height: 34px; min-width: 76px; border-radius: 10px; flex-shrink: 0; }
+/* Same height, shape and line as the buttons on the left, so the whole row reads as one. */
+.send-btn { height: 30px; min-width: 72px; padding: 0 16px; line-height: 1; border-radius: 99px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
 .btn.primary.stop, .btn.primary.stop:hover:not(:disabled) {
   background: var(--bad); border-color: var(--bad); color: #fff; filter: none;
 }
@@ -461,7 +462,29 @@ body:has(.preview-banner) .screen, body:has(.preview-banner) #app { height: calc
 .engine-group > header { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .engine-group.text > header { background: color-mix(in srgb, var(--accent) 12%, transparent); border-top: 3px solid var(--accent); }
 .engine-group.image > header { background: color-mix(in srgb, var(--t-image) 12%, transparent); border-top: 3px solid var(--t-image); }
+.engine-group.speech > header { background: color-mix(in srgb, var(--good) 12%, transparent); border-top: 3px solid var(--good); }
 .engine-group .eg-icon { font-size: 20px; }
+.speech-box { padding: 12px 14px; display: grid; gap: 10px; }
+.speech-box .row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.speech-box select { max-width: 100%; }
+.ask { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); font-size: 13.5px; }
+.ask b { overflow-wrap: anywhere; }
+.ask-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.composer-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.mic-btn { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 99px; background: transparent;
+  color: var(--muted); cursor: pointer; padding: 0; }
+.mic-btn:hover { background: var(--panel-2); color: var(--text); }
+.mic-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mic-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mic-btn.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.mic-btn.busy { cursor: progress; }
+.mic-btn .wave { display: flex; align-items: center; gap: 2px; height: 16px; }
+.mic-btn .wave i { width: 2px; height: 5px; border-radius: 2px; background: currentColor; animation: mic-wave 1s ease-in-out infinite; }
+.mic-btn .wave i:nth-child(2) { animation-delay: .15s; } .mic-btn .wave i:nth-child(3) { animation-delay: .3s; }
+.mic-btn .wave i:nth-child(4) { animation-delay: .45s; } .mic-btn .wave i:nth-child(5) { animation-delay: .6s; }
+.mic-btn.busy .wave i { animation-duration: .5s; opacity: .7; }
+@keyframes mic-wave { 0%, 100% { height: 4px; } 50% { height: 15px; } }
+@media (prefers-reduced-motion: reduce) { .mic-btn .wave i { animation: none; height: 11px; } }
 .engine-group > div { padding: 0 14px; }
 .engine-group > div:empty { display: none; }
 .engine-group .rec { margin: 10px 0; }

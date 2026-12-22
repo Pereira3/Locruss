@@ -14,6 +14,7 @@ mod project;
 mod rebrand;
 mod server;
 mod settings;
+mod speech;
 #[cfg(windows)]
 mod sandbox;
 mod untrusted;
@@ -404,6 +405,36 @@ struct EngineView {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct SpeechModelView {
+    model: speech::Model,
+    downloaded: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechView {
+    /// The engine and the chosen model are both there: the microphone button works.
+    ready: bool,
+    engine: Option<String>,
+    models: Vec<SpeechModelView>,
+    model: Option<String>,
+    language: String,
+    busy: bool,
+}
+
+fn speech_view(state: &AppState, paths: &Paths) -> SpeechView {
+    let s = state.settings();
+    let engine = engine::installed(paths, speech::ENGINE);
+    let models: Vec<SpeechModelView> = speech::MODELS.iter().map(|m| SpeechModelView { model: *m, downloaded: speech::is_downloaded(paths, m) }).collect();
+    // The chosen model, or whichever one is there.
+    let model = s.speech_model.clone().filter(|id| models.iter().any(|m| m.downloaded && m.model.id == id))
+        .or_else(|| models.iter().find(|m| m.downloaded).map(|m| m.model.id.to_string()));
+    let busy = state.is_running(&format!("engine:{}", speech::ENGINE)) || speech::MODELS.iter().any(|m| state.is_running(&speech::task(m)));
+    SpeechView { ready: engine.is_some() && model.is_some(), engine: engine.map(|e| e.version), models, model, language: s.speech_language, busy }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelView {
     model: models::CatalogModel,
     installed: bool,
@@ -446,6 +477,8 @@ struct Overview {
     image_sandbox: Option<String>,
     /// The same for the chat engine, after it was started in this session.
     chat_sandbox: Option<String>,
+    /// Dictation (speech to text).
+    speech: SpeechView,
     /// The best model for editing images (only some image models can).
     recommended_editing: Option<String>,
     /// The model edits are made with now (see `images::editing_model`); None = none can edit yet.
@@ -535,6 +568,7 @@ fn overview(state: State<AppState>) -> Res<Overview> {
             Ok(()) => "on".to_string(),
             Err(why) => why,
         }),
+        speech: speech_view(&state, &paths),
         recommended_editing: images::recommend_editing(hw, image_build),
         editing_model: images::editing_model(&paths, settings.edit_model.as_deref(), settings.image_model.as_deref()).map(|m| m.id),
         models,
@@ -734,11 +768,12 @@ async fn run_engine_install(app: &AppHandle, state: &AppState, id: &str) -> Res<
     state.end_task(&task);
     download::emit_end(app, &task, result.as_ref().err().map(|e| format!("{e:#}")));
     let info = result.map_err(err)?;
-    let image = engine::find(id).is_some_and(|b| b.kind == engine::Kind::Image);
+    let kind = engine::find(id).map(|b| b.kind);
+    let image = kind == Some(engine::Kind::Image);
     let s = state.settings();
     if image && s.image_engine.is_none() {
         state.update_settings(|s| s.image_engine = Some(id.into()))?;
-    } else if !image && s.engine.is_none() {
+    } else if kind == Some(engine::Kind::Chat) && s.engine.is_none() {
         state.update_settings(|s| s.engine = Some(id.into()))?;
     }
     Ok(info)
@@ -777,6 +812,7 @@ async fn update_engine(app: AppHandle, state: State<'_, AppState>, id: String) -
     not_in_preview()?;
     not_while_generating(&state)?;
     known_engine(&id)?;
+    not_while_dictating(&state, &id)?;
     let paths = state.paths()?;
     if engine::installed(&paths, &id).is_none() {
         return Err("That engine is not installed.".into());
@@ -820,6 +856,38 @@ async fn install_recommended_engine(app: AppHandle, state: State<'_, AppState>, 
 
 /// A Windows dialog for destructive actions. Shown by the app itself (not the web page), so even
 /// a compromised page could not confirm it on the user's behalf.
+/// An engine can't run in the Windows sandbox on this PC: may it run without one? Asked once, with
+/// what the sandbox is and what running without it means; "yes" is remembered (Setup takes it back).
+pub(crate) fn ask_without_sandbox(app: &AppHandle, why: &str) -> bool {
+    let state = app.state::<AppState>();
+    if state.settings.lock().unwrap().run_without_sandbox {
+        return true;
+    }
+    let text = format!(
+        "Locruss normally runs its AI engines inside a Windows sandbox: a closed space in which the engine can read only its own files and the model, and Windows keeps it off the network.\n\n\
+         On this PC the engine could not be started inside it ({why}). The usual cause is a graphics driver that does not work inside the sandbox; updating the driver can fix it.\n\n\
+         Without the sandbox the engine runs with your own Windows rights. Locruss still gives it no way to go online and keeps it on this PC, but a model file made to attack the engine could then read your files or use the network. Only continue with models you trust, such as the ones in Locruss's own list.\n\n\
+         Your answer is remembered. You can take it back in Setup → AI engines."
+    );
+    let ok = native_confirm(app, "Run without the Windows sandbox?", &text, "Run without the sandbox");
+    if ok {
+        let _ = state.update_settings(|s| s.run_without_sandbox = true);
+    }
+    ok
+}
+
+/// Setup → "Ask me again": takes back the permission to run engines without the sandbox.
+#[tauri::command]
+fn ask_sandbox_again(state: State<AppState>) -> Res<()> {
+    state.update_settings(|s| s.run_without_sandbox = false)
+}
+
+/// The user's answer to a web search shown for approval (see `chats::may_search`).
+#[tauri::command]
+fn answer_search(id: String, allow: bool, always: bool) {
+    chats::answer_search(&id, allow, always);
+}
+
 fn native_confirm(app: &AppHandle, title: &str, text: &str, ok: &str) -> bool {
     use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
     let mut dialog = app.dialog().message(text).title(title);
@@ -853,6 +921,12 @@ async fn remove_engine(app: AppHandle, state: State<'_, AppState>, id: String) -
     not_while_generating(&state)?;
     let paths = state.paths()?;
     known_engine(&id)?;
+    not_while_dictating(&state, &id)?;
+    // Not while it is being installed, or while a model is being downloaded or added (split
+    // models are joined with a tool from the engine's folder).
+    if state.is_running(&format!("engine:{id}")) || state.is_running("import") || state.tasks.lock().unwrap().keys().any(|t| t.starts_with("model:")) {
+        return Err("Wait for the running downloads to finish (or cancel them) first.".into());
+    }
     if state.server.status().engine.as_deref() == Some(id.as_str()) {
         state.server.stop(&app, &paths).await;
     }
@@ -872,8 +946,10 @@ async fn select_engine(app: AppHandle, state: State<'_, AppState>, id: String) -
     let paths = state.paths()?;
     known_engine(&id)?;
     engine::installed(&paths, &id).ok_or("That engine is not installed.")?;
-    if engine::find(&id).is_some_and(|b| b.kind == engine::Kind::Image) {
-        return state.update_settings(|s| s.image_engine = Some(id));
+    match engine::find(&id).map(|b| b.kind) {
+        Some(engine::Kind::Image) => return state.update_settings(|s| s.image_engine = Some(id)),
+        Some(engine::Kind::Speech) => return Ok(()), // the only one of its kind: nothing to choose
+        _ => {}
     }
     state.update_settings(|s| s.engine = Some(id))?;
     restart_if_running(&app, &state).await
@@ -883,6 +959,151 @@ async fn select_engine(app: AppHandle, state: State<'_, AppState>, id: String) -
 
 fn known_image_model(id: &str) -> Res<images::ImageModel> {
     images::find(id).ok_or_else(|| "Unknown image model.".into())
+}
+
+// ------------------------------------------------------------------ dictation
+
+/// Setup → Speech engine: downloads the engine (if it isn't there) and this speech model.
+#[tauri::command]
+async fn speech_setup(app: AppHandle, state: State<'_, AppState>, model: String) -> Res<()> {
+    not_in_preview()?;
+    let m = speech::find(&model).ok_or("Unknown speech model.")?;
+    let paths = state.paths()?;
+    if engine::installed(&paths, speech::ENGINE).is_none() {
+        run_engine_install(&app, &state, speech::ENGINE).await?;
+    }
+    if !speech::is_downloaded(&paths, m) {
+        let task = speech::task(m);
+        let cancel = state.begin_task(&task)?;
+        let result = speech::download(&app, &state.http, &paths, m, cancel).await;
+        state.end_task(&task);
+        download::emit_end(&app, &task, result.as_ref().err().map(|e| format!("{e:#}")));
+        result.map_err(err)?;
+    }
+    state.update_settings(|s| s.speech_model = Some(model))
+}
+
+/// The language spoken ("auto" lets the model work it out) and which downloaded model is used.
+#[tauri::command]
+fn set_speech(state: State<AppState>, language: String, model: Option<String>) -> Res<()> {
+    if !speech::valid_language(&language) {
+        return Err("Unknown language.".into());
+    }
+    if let Some(id) = &model {
+        let m = speech::find(id).ok_or("Unknown speech model.")?;
+        if !speech::is_downloaded(&state.paths()?, m) {
+            return Err("That speech model is not downloaded.".into());
+        }
+    }
+    state.update_settings(|s| {
+        s.speech_language = language;
+        if model.is_some() {
+            s.speech_model = model;
+        }
+    })
+}
+
+/// Removes dictation: the speech models and the speech engine.
+#[tauri::command]
+fn speech_remove(state: State<AppState>) -> Res<()> {
+    not_in_preview()?;
+    if state.is_running(SPEAKING) || state.is_running(&format!("engine:{}", speech::ENGINE)) || speech::MODELS.iter().any(|m| state.is_running(&speech::task(m))) {
+        return Err("Dictation is in use: wait until it has finished.".into());
+    }
+    let paths = state.paths()?;
+    speech::delete_models(&paths).map_err(err)?;
+    if engine::installed(&paths, speech::ENGINE).is_some() {
+        engine::remove(&paths, speech::ENGINE).map_err(err)?;
+    }
+    state.update_settings(|s| s.speech_model = None)
+}
+
+/// Setup → Speech engine → "Forget microphone permission": the window forgets that this page was
+/// allowed (or refused) the microphone, so the next click on 🎤 asks again.
+#[tauri::command]
+async fn forget_microphone(window: tauri::WebviewWindow) -> Res<()> {
+    #[cfg(windows)]
+    {
+        let origin = window.url().map_err(|e| e.to_string())?.origin().ascii_serialization();
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |w| {
+                let done = tx.clone();
+                if let Err(e) = unsafe { forget_microphone_for(&w.controller(), &origin, done) } {
+                    let _ = tx.send(Err(e.to_string()));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        return tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(5)))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "The window did not answer.".to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Err("Only available on Windows for now.".into())
+    }
+}
+
+#[cfg(windows)]
+unsafe fn forget_microphone_for(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    origin: &str,
+    done: std::sync::mpsc::Sender<Res<()>>,
+) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+    };
+    use windows_core::Interface;
+    let profile: ICoreWebView2Profile4 = controller.CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.cast()?;
+    profile.SetPermissionState(
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        &windows_core::HSTRING::from(origin),
+        COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+        &webview2_com::SetPermissionStateCompletedHandler::create(Box::new(move |result| {
+            let _ = done.send(result.map_err(|e| e.to_string()));
+            Ok(())
+        })),
+    )
+}
+
+/// The speech engine is not updated or removed while it is turning a recording into text.
+fn not_while_dictating(state: &AppState, engine: &str) -> Res<()> {
+    if engine == speech::ENGINE && state.is_running(SPEAKING) {
+        return Err("Wait until the recording has been turned into text.".into());
+    }
+    Ok(())
+}
+
+/// Task held while a recording is turned into text: one at a time.
+const SPEAKING: &str = "speech";
+
+/// Turns a recording from the microphone into text. `audio` is base64 of plain sound samples
+/// (16 kHz, one channel, 16 bit, little-endian), which is all the window ever hands over: the engine
+/// reads a sound file Locruss wrote itself. Nothing is kept: only the text is returned.
+#[tauri::command]
+async fn transcribe(state: State<'_, AppState>, audio: String) -> Res<String> {
+    use base64::Engine as _;
+    not_in_preview()?;
+    // (4 base64 characters for every 3 bytes; 2 bytes a sample.)
+    if audio.len() > speech::RATE * speech::MAX_SECONDS * 2 / 3 * 4 + 8 {
+        return Err(format!("The recording is longer than {} minutes.", speech::MAX_SECONDS / 60));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(audio.trim()).map_err(|_| "The recording could not be read.")?;
+    let pcm: Vec<i16> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let paths = state.paths()?;
+    let view = speech_view(&state, &paths);
+    let engine = engine::installed(&paths, speech::ENGINE).ok_or("Dictation is not set up yet (Setup → AI engines → Speech engine).")?;
+    let m = view.model.as_deref().and_then(speech::find).ok_or("Dictation is not set up yet (Setup → AI engines → Speech engine).")?;
+    if view.busy {
+        return Err("Dictation is being set up: wait until the download has finished.".into());
+    }
+    let cancel = state.begin_task(SPEAKING).map_err(|_| "Still working on the last recording.")?;
+    let language = view.language;
+    let result = tauri::async_runtime::spawn_blocking(move || speech::transcribe(&paths, &engine, m, &pcm, &language, &cancel)).await;
+    state.end_task(SPEAKING);
+    result.map_err(|e| e.to_string())?.map_err(err)
 }
 
 #[tauri::command]
@@ -1072,7 +1293,7 @@ async fn create_image(
         let _ = on_event.send(chats::ChatEvent::Started { chat_id: chat.id.clone(), title: chat.title.clone() });
         // Only one image is made at a time: anything left by one that was cut short (Locruss closed or
         // killed meanwhile) goes now, not only at the next start.
-        images::clear_work(&paths);
+        images::clear_image_work(&paths);
         let work = paths.folder("images").join(format!("work-{}", attach::new_id().map_err(err)?));
         let started = std::time::Instant::now();
         let made = async {
@@ -1094,7 +1315,7 @@ async fn create_image(
                     Some(n as f64 / total.max(1) as f64),
                 ),
                 images::Progress::Finishing => progress("Finishing the image…".into(), Some(1.0)),
-            }, cancel.clone())
+            }, |why| ask_without_sandbox(&app, why), cancel.clone())
             .await?;
             let named = work.join(image_file_name(&prompt));
             std::fs::rename(&png, &named)?;
@@ -1247,6 +1468,9 @@ async fn delete_model(app: AppHandle, state: State<'_, AppState>, id: String) ->
     not_in_preview()?;
     let paths = state.paths()?;
     known_model(&paths, &id)?;
+    if state.is_running(&format!("model:{id}")) {
+        return Err("This model is still downloading: cancel the download first.".into());
+    }
     if state.server.status().model.as_deref() == Some(id.as_str()) {
         state.server.stop(&app, &paths).await;
     }
@@ -1878,6 +2102,9 @@ async fn clear_folder(app: AppHandle, state: State<'_, AppState>, key: String) -
     if !state.tasks.lock().unwrap().is_empty() && (key == "models" || key == "engines") {
         return Err("Wait for the running downloads to finish (or cancel them) first.".into());
     }
+    if key == "images" && state.is_running(SPEAKING) {
+        return Err("Wait until the recording has been turned into text.".into());
+    }
     let label = paths::FOLDERS.iter().find(|(k, _)| *k == key).map_or(key.as_str(), |(_, l)| l);
     if !native_confirm(&app, "Delete all?", &format!("Permanently delete everything in {label}?"), "Delete") {
         return Err("Cancelled".into());
@@ -2202,6 +2429,13 @@ pub fn run() {
             clear_folder,
             save_preferences,
             set_theme,
+            speech_setup,
+            set_speech,
+            speech_remove,
+            transcribe,
+            forget_microphone,
+            ask_sandbox_again,
+            answer_search,
             context_options,
             hf_lookup,
             uninstall_everything,

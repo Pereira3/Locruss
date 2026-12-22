@@ -50,10 +50,13 @@ pub struct Build {
 pub enum Kind {
     Chat,
     Image,
+    /// Dictation: speech to text.
+    Speech,
 }
 
 const LLAMA: &str = "ggml-org/llama.cpp";
 const SD: &str = "leejet/stable-diffusion.cpp";
+const WHISPER: &str = "ggml-org/whisper.cpp";
 
 /// Regexes match release asset names such as `llama-b12977-bin-win-vulkan-x64.zip` or
 /// `sd-master-825c96f-bin-win-vulkan-x64.zip`.
@@ -135,6 +138,13 @@ pub const BUILDS: &[Build] = &[
         label: "AMD (ROCm)", backend: "rocm", uses_gpu: true, experimental: true,
         description: "AMD's own GPU platform, for supported Radeon cards.",
         asset: r"^sd-master-[0-9a-f]+-bin-win-rocm-[\d.]+-x64\.zip$",
+        extra_asset: None,
+    },
+    Build {
+        id: "whisper-cpu", engine: "whisper.cpp", kind: Kind::Speech, repo: WHISPER, exe: "whisper-cli.exe", label: "Speech to text", backend: "cpu",
+        uses_gpu: false, experimental: false,
+        description: "Turns what you say into text (dictation). Runs on the processor, on any PC.",
+        asset: r"^whisper-bin-x64\.zip$",
         extra_asset: None,
     },
 ];
@@ -461,7 +471,11 @@ async fn place(app: &AppHandle, paths: &Paths, build: &Build, id: &str, task: &s
     let rel_bin = exe.parent().unwrap().strip_prefix(staging)?.to_path_buf();
 
     emit(app, task, "Testing the engine", 0, 0);
-    let devices = {
+    // The speech engine is never run outside the sandbox, not even for this test: its first use,
+    // in the sandbox, is its test.
+    let devices = if build.kind == Kind::Speech {
+        Vec::new()
+    } else {
         let exe = exe.clone();
         tokio::task::spawn_blocking(move || probe(&exe)).await?.context("the engine was downloaded but could not be run to test it")?
     };

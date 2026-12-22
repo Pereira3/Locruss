@@ -83,6 +83,14 @@ Windows 10; the installer adds it only if it is missing.
   import or delete models (**Verify** re-checks a downloaded model's file).
 - **Settings:** data folders with their size (**Open** / **Delete all**), web search, theme (Gray, Dark or Light),
   context size, autostart.
+- **Dictation (optional):** after a one-time download in **Setup → AI engines → Speech engine**, click the microphone in the
+  chat, speak, and click it again: what you said appears in the message box for you to check and send. Your
+  voice is turned into text on this PC by whisper.cpp, which Locruss only ever runs inside the Windows sandbox
+  with no network. Only plain sound samples leave the window, the recording is deleted as soon as the text is
+  there, and nothing is recorded unless you clicked the microphone (it stops by itself after two minutes). The first time, the
+  window asks whether it may use the microphone; **Forget microphone permission** in the same Setup card takes that
+  answer back. Windows lists the microphone use under "Microsoft Edge WebView2", the component Locruss's window is
+  drawn with.
 - **Window:** Locruss draws its own top bar. Drag it to move the window, double-click it to maximise; the
   minimise, maximise and close buttons are at its right end.
 
@@ -188,6 +196,11 @@ Off by default. The **🌐 Web** button next to the chat input turns it on. The 
 and read pages when a question needs current information. Every search and page it opens is listed above its
 answer, with the links, so you always see what it did.
 
+**Each search is shown to you first.** Before a search leaves this PC, Locruss shows the exact words and you
+choose **Search**, **Search, and don't ask again in this chat** (until Locruss is closed) or **Don't search**. A
+search is never longer than 200 characters. Pages are only opened from the results of a search you allowed, or
+from a link you wrote yourself.
+
 Search provider (Settings → Web search): **DuckDuckGo** (default, no account), **Brave Search** (needs your own
 API key) or **SearXNG** (your own search server, the most private option).
 
@@ -232,7 +245,7 @@ happens if Locruss crashes or is ended from Task Manager.
 
 | When | To whom | What they can see |
 |---|---|---|
-| Installing or updating an engine, or **Check for engine updates** (you click) | GitHub (llama.cpp or stable-diffusion.cpp releases) | Your IP address, and which build you downloaded or checked |
+| Installing or updating an engine, or **Check for engine updates** (you click) | GitHub (llama.cpp, stable-diffusion.cpp or whisper.cpp releases) | Your IP address, and which build you downloaded or checked |
 | Downloading or adding a model (you click) | Hugging Face | Your IP address and which model you looked up or downloaded |
 | Web search, only when **🌐 Web** is on | The search provider (DuckDuckGo by default) | The **search words** the AI chose, and your IP address |
 | The AI opens a page, only when **🌐 Web** is on | That website | Your IP address and that you visited the page, like a normal browser visit |
@@ -307,8 +320,10 @@ Things to be aware of with web search on:
   of the engine while creating and editing showed no network connections. On top of that, Locruss runs the image
   engine inside the same kind of Windows sandbox as the file reader (no network, and no access to your files
   beyond the engine, the image model and a temporary work folder) whenever the engine sees the same graphics
-  devices in there as outside. Where it does not (this depends on the graphics driver), the engine runs as
-  before, without the sandbox; the first line of `logs\image-engine.log` says which. A picture being edited is copied into a temporary work folder for the engine
+  devices in there as outside. Where it does not (this depends on the graphics driver), Locruss asks you once,
+  explaining what the sandbox is and what running without it means, before any engine runs without it; Setup →
+  AI engines shows the state and has **Ask me again** to take the answer back. The first line of
+  `logs\image-engine.log` says which was used. A picture being edited is copied into a temporary work folder for the engine
   (removed afterwards); only images Locruss already stored in the chat (re-saved by the sandboxed helper) are used. Created images are saved again by the sandboxed helper, which drops the hidden text
   (including your description) that the engine writes into the file.
 - Models are `.gguf` data files, not programs, and are checked before use. The built-in models are pinned to an
@@ -446,6 +461,7 @@ src-tauri/
     attach.rs          attachments: reading files and images in the isolated helper
     sandbox.rs         the Windows AppContainer sandbox the helper runs in
     images.rs          image models, memory plan and running the image engine
+    speech.rs          dictation: speech models, running whisper.cpp in the sandbox
     web.rs             web search providers and page reading
     download.rs        resumable downloads with progress
     paths.rs           data folder layout, .locruss marker, safe deletion

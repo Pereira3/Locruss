@@ -5,6 +5,12 @@ const { listen } = window.__TAURI__.event;
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+// Dictation's state, declared first because leaving a page or a chat stops a recording.
+let dictation = null;           // the recording in progress, if any: { recorder, stream, discard, timer }
+let dictationStarting = false;  // between the click and the microphone being open (the question may be showing)
+let dictationCancelled = false; // asked to stop during that time
+let micForgotten = false;       // a block was already forgotten once, with no recording since
+
 const ui = {
   overview: null,          // last result of `overview`
   status: { phase: "stopped", message: "" },
@@ -299,6 +305,7 @@ async function startApp(firstRun) {
 // ------------------------------------------------------------------ navigation
 
 function switchView(name) {
+  if (name !== "chat") stopDictation(true); // the microphone is never left on behind another page
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== `view-${name}`));
   if (name === "setup") refresh();
@@ -463,9 +470,10 @@ function renderSetup() {
   // Known once the engine has been started since Locruss was opened.
   const chatBoxed = ov.chatSandbox == null ? "" : ov.chatSandbox === "on"
     ? `<div class="muted small">🔒 The engine was last started blocked from the network by Windows.</div>`
-    : `<div class="muted small">The engine was started without Windows' network block on this PC (${esc(ov.chatSandbox)}). It still only listens on this PC, behind a key.</div>`;
+    : `<div class="muted small">The engine was started without Windows' network block on this PC (${esc(ov.chatSandbox)}). It still only listens on this PC, behind a key.${ov.settings.runWithoutSandbox ? ` <button class="btn small" data-sandbox-ask="1" title="Locruss asks again before it next runs an engine without the sandbox.">Ask me again</button>` : ""}</div>`;
   $("#engines").innerHTML = engineItems(ov.engines, rec, ov.settings.engine, "text") + chatBoxed;
   renderImageSetup();
+  renderSpeechSetup();
   renderRoles();
   const filters = [["all", "All"], ...TASKS.map((t) => [t.key, t.label])];
   $("#model-filter").innerHTML = `<span class="muted small">Show:</span>` + filters.map(([k, l]) =>
@@ -534,7 +542,7 @@ function renderImageSetup() {
   // Known once an image has been made since Locruss was opened.
   const boxed = ov.imageSandbox == null ? "" : ov.imageSandbox === "on"
     ? `<div class="muted small">🔒 The last image was made with the image engine blocked from the network by Windows.</div>`
-    : `<div class="muted small">The image engine ran without Windows' network block on this PC (${esc(ov.imageSandbox)}). It still opens no connection: Locruss never gives it the options for that.</div>`;
+    : `<div class="muted small">The image engine ran without Windows' network block on this PC (${esc(ov.imageSandbox)}). It still opens no connection: Locruss never gives it the options for that.${ov.settings.runWithoutSandbox ? ` <button class="btn small" data-sandbox-ask="1" title="Locruss asks again before it next runs an engine without the sandbox.">Ask me again</button>` : ""}</div>`;
   $("#image-engines").innerHTML = engineItems(ov.imageEngines, rec, ov.settings.imageEngine, "image") + boxed;
   const smallest = Math.min(...ov.imageModels.map((m) => m.needGb));
   $("#image-memory-note").innerHTML = ov.recommendedImage || !["all", "image"].includes(ui.modelFilter) ? "" : `<div class="rec warn"><div class="text"><b>This PC may not have enough memory to create images.</b>
@@ -740,6 +748,10 @@ $("#view-setup").addEventListener("click", async (e) => {
       setTimeout(refresh, 300);
       await p.catch((err) => { if (String(err) !== "Cancelled") toast(String(err), true); });
     }
+    if (d.sandboxAsk) {
+      try { await call("ask_sandbox_again"); toast("Locruss will ask before it next runs an engine without the sandbox."); } catch { /* shown */ }
+      return refresh();
+    }
     if (d.checkEngines && !ui.checkingEngines) {
       ui.checkingEngines = true;
       renderSetup();
@@ -753,7 +765,7 @@ $("#view-setup").addEventListener("click", async (e) => {
       renderSetup();
       return;
     }
-    if (d.updateEngine && (await confirmBox("Update this engine to the newest version? If a model is running it is stopped first; start it again afterwards.", "Update"))) {
+    if (d.updateEngine && (await confirmBox(d.updateEngine === "whisper-cpu" ? "Update the speech engine to the newest version?" : "Update this engine to the newest version? If a model is running it is stopped first; start it again afterwards.", "Update"))) {
       const p = invoke("update_engine", { id: d.updateEngine });
       setTimeout(refresh, 300);
       // The offer stays if the update failed or was cancelled.
@@ -1124,6 +1136,7 @@ $("#chats").addEventListener("click", async (e) => {
 $("#new-chat").onclick = () => { if (!ui.generating) { showChat(null); switchView("chat"); } };
 
 async function showChat(id) {
+  stopDictation(true); // what was being said belonged to the chat that was open
   ui.chatId = id;
   const chat = id ? await call("get_chat", { id }) : null;
   if (ui.chatId !== id) return; // another chat was opened meanwhile
@@ -1384,6 +1397,196 @@ function addAttachments(outcome) {
   renderPending();
 }
 
+// ------------------------------------------------------------------ dictation
+
+const SPEECH_LANGUAGES = [["auto", "Work it out (any language)"], ["en", "English"], ["pt", "Portuguese"], ["es", "Spanish"], ["fr", "French"],
+  ["de", "German"], ["it", "Italian"], ["nl", "Dutch"], ["pl", "Polish"], ["uk", "Ukrainian"], ["tr", "Turkish"], ["ar", "Arabic"],
+  ["hi", "Hindi"], ["zh", "Chinese"], ["ja", "Japanese"], ["ko", "Korean"]];
+
+/// Setup → Speech engine: one download makes the microphone button work.
+function renderSpeechSetup() {
+  const sp = ui.overview.speech, box = $("#speech-setup");
+  const engineTask = "engine:whisper-cpu";
+  // Filled by "Check for engine updates" (above), which covers the speech engine too.
+  const speechUp = sp.engine ? ui.engineUpdates?.["whisper-cpu"] : null;
+  const speechNewer = !!(speechUp && speechUp.latest && speechUp.latest !== sp.engine);
+  const bars = progressBar(engineTask) + sp.models.map((m) => progressBar("speech-model:" + m.model.id)).join("");
+  const rows = sp.models.map((m) => {
+    const inUse = sp.model === m.model.id;
+    const action = m.downloaded
+      ? (inUse ? `<span class="badge">In use</span>` : `<button class="btn small" data-speech-use="${esc(m.model.id)}">Use</button>`)
+      : `<button class="btn small ${sp.ready ? "" : "primary"}" data-speech-get="${esc(m.model.id)}" ${sp.busy ? "disabled" : ""}>${sp.engine ? "Download" : "Set up"} (${gb(m.model.size + (sp.engine ? 0 : 9.2e6))})</button>`;
+    return `<div class="row"><div><b>${esc(m.model.label)}</b><div class="muted small">${esc(m.model.note)}</div></div>${action}</div>`;
+  }).join("");
+  const ready = !sp.ready ? `<div class="muted small">Not set up. One download, then the microphone button in the message box turns what you say into text.</div>` : `
+    <div class="row"><label for="speech-language"><b>Language you speak</b></label>
+      <select id="speech-language">${SPEECH_LANGUAGES.map(([code, name]) => `<option value="${code}" ${sp.language === code ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></div>`;
+  box.innerHTML = `<div class="speech-box">${ready}${rows}${bars}
+    <div class="muted small">🔒 Your voice is turned into text on this PC, by a program Windows blocks from the network. The recording is deleted as soon as the text is there.</div>
+    ${sp.engine ? `<div class="row"><span class="muted small">Engine: whisper.cpp ${esc(sp.engine)}${speechUp ? (speechNewer ? "" : speechUp.latest ? " · up to date" : " · could not check for a newer version") : ""}</span><span>
+      ${speechNewer && !sp.busy ? `<button class="btn small" data-update-engine="whisper-cpu">Update to ${esc(speechUp.latest)}</button>` : ""}
+      <button class="btn small" id="mic-forget" title="Locruss forgets that it was allowed to use the microphone. The next click on the microphone asks again.">Forget microphone permission</button>
+      <button class="btn small danger" id="speech-remove" ${sp.busy ? "disabled" : ""}>Remove dictation</button></span></div>` : ""}</div>`;
+  const forget = $("#mic-forget");
+  if (forget) forget.onclick = async () => {
+    stopDictation(true);
+    try { await call("forget_microphone"); toast("Forgotten. The next click on the microphone asks before using the microphone."); } catch { /* shown */ }
+  };
+  box.querySelectorAll("[data-speech-get]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await invoke("speech_setup", { model: b.dataset.speechGet }); toast("Dictation is ready: use the microphone button in the message box."); }
+    catch (e) { if (String(e) !== "Cancelled") toast(String(e), true); }
+    refresh();
+  }));
+  box.querySelectorAll("[data-speech-use]").forEach((b) => (b.onclick = async () => {
+    try { await call("set_speech", { language: sp.language, model: b.dataset.speechUse }); } catch { /* shown */ }
+    refresh();
+  }));
+  const lang = $("#speech-language");
+  if (lang) lang.onchange = async () => { try { await call("set_speech", { language: lang.value, model: null }); } catch { /* shown */ } refresh(); };
+  const rm = $("#speech-remove");
+  if (rm) rm.onclick = async () => {
+    if (!(await confirmBox("Remove dictation? The speech engine and its models are deleted. You can set it up again at any time."))) return;
+    stopDictation(true);
+    try { await call("speech_remove"); await invoke("forget_microphone").catch(() => {}); } catch { /* shown */ }
+    refresh();
+  };
+}
+
+const DICTATION_MAX_MS = 120000;
+
+const MIC_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6"/></svg>`;
+const MIC_WAVE = `<span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>`;
+
+function renderMic(state) {
+  const b = $("#mic");
+  const label = state === "listening" ? "Listening… click when you have finished" : state === "working" ? "Writing what you said…"
+    : "Speech to text\nClick, speak, then click again. Your voice is turned into text on this PC and the recording is not kept.";
+  b.setAttribute("aria-pressed", String(state === "listening"));
+  b.setAttribute("aria-label", state === "idle" ? "Speech to text" : label);
+  b.title = label;
+  b.classList.toggle("on", state === "listening");
+  b.classList.toggle("busy", state === "working");
+  b.disabled = state === "working";
+  b.innerHTML = state === "idle" ? MIC_ICON : MIC_WAVE;
+}
+
+/// What was recorded, as the plain samples the speech engine wants: 16 kHz, one channel, 16 bit.
+async function toSamples(blob) {
+  const ctx = new AudioContext();
+  try {
+    const heard = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const length = Math.ceil(heard.duration * 16000);
+    const off = new OfflineAudioContext(1, Math.max(1, length), 16000);
+    const src = off.createBufferSource();
+    src.buffer = heard;
+    src.connect(off.destination);
+    src.start();
+    const mono = (await off.startRendering()).getChannelData(0);
+    // Never more than the two minutes that are accepted (the recorder can run a moment over).
+    const pcm = new Int16Array(Math.min(mono.length, 16000 * (DICTATION_MAX_MS / 1000)));
+    for (let i = 0; i < pcm.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(mono[i] * 32767)));
+    return pcm;
+  } finally { ctx.close(); }
+}
+
+function samplesToBase64(pcm) {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+/// Puts dictated text where the cursor is in the message box (the user reads it before sending).
+function insertDictated(text) {
+  const input = $("#input");
+  const [a, b] = [input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length];
+  const before = input.value.slice(0, a), after = input.value.slice(b);
+  const lead = before && !/\s$/.test(before) ? " " : "", trail = after && !/^\s/.test(after) ? " " : "";
+  input.value = before + lead + text + trail + after;
+  const at = (before + lead + text).length;
+  input.setSelectionRange(at, at);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.focus();
+}
+
+/// Ends the recording. With `discard`, what was recorded is thrown away and not turned into text.
+function stopDictation(discard = false) {
+  if (discard && dictationStarting) dictationCancelled = true; // the question may still be showing
+  const d = dictation;
+  if (!d) return;
+  if (discard) d.discard = true;
+  clearTimeout(d.timer);
+  if (d.recorder.state !== "inactive") d.recorder.stop();
+}
+
+
+async function startDictation() {
+  if (dictationStarting || dictation || ui.asking) return;
+  if (!ui.overview?.speech?.ready) {
+    hint("Dictation needs a one-time download first: Setup → AI engines → Speech engine.");
+    return;
+  }
+  dictationStarting = true;
+  dictationCancelled = false;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    if (dictationCancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+    micForgotten = false;
+    const chunks = [];
+    const recorder = new MediaRecorder(stream);
+    const mine = { recorder, stream, discard: false, timer: 0 };
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop()); // the microphone is released at once
+      if (dictation === mine) dictation = null;
+      if (mine.discard) { chunks.length = 0; renderMic("idle"); return; }
+      if (!chunks.length) { renderMic("idle"); hint("That was too short to hear anything. Click the microphone, speak, then click it again."); return; }
+      renderMic("working");
+      try {
+        const pcm = await toSamples(new Blob(chunks, { type: recorder.mimeType }));
+        chunks.length = 0;
+        const text = await invoke("transcribe", { audio: samplesToBase64(pcm) });
+        insertDictated(text);
+        clearHint();
+      } catch (e) { hint(String(e?.message || e), true); }
+      renderMic("idle");
+    };
+    recorder.start();
+    // Its own timer: it stops this recording and no other.
+    mine.timer = setTimeout(() => { if (recorder.state !== "inactive") recorder.stop(); }, DICTATION_MAX_MS);
+    dictation = mine;
+    renderMic("listening");
+  } catch (e) {
+    stream?.getTracks().forEach((t) => t.stop());
+    await explainMicrophone(e);
+  } finally { dictationStarting = false; }
+}
+
+/// Says why the microphone could not be used, and what to do about it.
+async function explainMicrophone(e) {
+  const name = e?.name || "";
+  if (name === "NotFoundError") return hint("No microphone was found on this PC.", true);
+  if (name === "NotReadableError" || name === "AbortError") {
+    return hint("The microphone could not be opened. Another program may be using it: close that program, or check the microphone in Windows Settings → System → Sound, then try again.", true);
+  }
+  if (name !== "NotAllowedError" && name !== "SecurityError") return hint(`Dictation could not start: ${e?.message || name || "unknown problem"}`, true);
+  // Blocked in the window's own question: the block is forgotten at once, so the next click simply
+  // asks again. Otherwise it is Windows itself that keeps desktop apps away from the microphone.
+  const state = await navigator.permissions.query({ name: "microphone" }).then((p) => p.state, () => "");
+  if (state === "prompt") return hint("Nothing was recorded: the question about the microphone was closed. Click the microphone again and choose Allow.", true);
+  // Once only: if it is refused again with no question shown, it is Windows that is blocking.
+  if (state === "denied" && !micForgotten && (await invoke("forget_microphone").then(() => true, () => false))) {
+    micForgotten = true;
+    return hint("The microphone was blocked for Locruss, so nothing was recorded. Locruss has removed that block: to dictate, click the microphone again and choose Allow.", true);
+  }
+  hint("Windows is keeping apps away from the microphone. Turn on Windows Settings → Privacy & security → Microphone → “Let desktop apps access your microphone” (Locruss is listed there as “Microsoft Edge WebView2”), then click the microphone again.", true);
+}
+
+$("#mic").onclick = () => (dictation ? stopDictation() : startDictation());
+renderMic("idle");
+
 $("#attach").onclick = async () => {
   try { addAttachments(await invoke("pick_attachments")); } catch (e) { hint(String(e), true); }
 };
@@ -1435,6 +1638,13 @@ function toolsEl(tools) {
     const label = inProject || (t.kind === "search"
       ? `🔎 Searched “${esc(t.input)}”`
       : `📄 Read ${esc(t.detail && t.detail !== t.input ? t.detail : host(t.input) || t.input)}`);
+    // A search the user chose not to send is not a failure, and was not a search.
+    if (t.kind === "search" && t.ok === false && /^not sent/.test(t.detail || "")) {
+      det.className = "tool";
+      det.innerHTML = `<summary>🔎 Did not search “${esc(t.input)}”: you chose not to</summary>`;
+      box.appendChild(det);
+      continue;
+    }
     const extra = t.running ? "" : t.ok === false ? ` — failed: ${esc(t.detail)}` : (inProject || t.kind === "search") && t.detail ? ` · ${esc(t.detail)}` : "";
     det.innerHTML = `<summary>${label}${extra}</summary>` + (t.sources && t.sources.length
       ? `<ul>${t.sources.map((s) => `<li>${/^https?:\/\//i.test(s.url) ? `<a href="${esc(s.url)}">${esc(s.title || s.url)}</a>` : esc(s.title || s.url)}<span class="host">${esc(host(s.url))}</span></li>`).join("")}</ul>`
@@ -1628,7 +1838,9 @@ $("#composer").onsubmit = async (e) => {
     const fresh = messageEl(live);
     if (live.reasoning && !live.content) fresh.querySelector("details")?.setAttribute("open", "");
     fresh.querySelector(".bubble").classList.add("typing");
+    const asking = el.querySelector(".ask"); // a question that is waiting stays where it is
     el.replaceChildren(...fresh.childNodes);
+    if (asking) el.appendChild(asking);
     if (scroller.stick) toBottom();
   };
 
@@ -1647,6 +1859,9 @@ $("#composer").onsubmit = async (e) => {
       const t = { ...ev.tool, running: ev.running };
       const i = live.tools.findIndex((x) => x.running && x.kind === t.kind && x.input === t.input);
       if (i >= 0) live.tools[i] = t; else live.tools.push(t);
+    } else if (ev.kind === "ask") {
+      askSearch(el, ev);
+      return;
     } else if (ev.kind === "switching") {
       // Another model is loading for this chat (model roles); replaced by the answer when it starts.
       const note = document.createElement("span");
@@ -2028,8 +2243,33 @@ $("#search-test").onclick = async () => {
   refresh();
 };
 
+/// The model wants to search the web: shows the exact search and waits for the user's answer.
+/// Nothing has been sent at this point.
+function askSearch(el, ev) {
+  el.querySelector(".ask")?.remove();
+  const box = document.createElement("div");
+  box.className = "ask";
+  const text = document.createElement("div");
+  text.innerHTML = `🌐 Search the web for <b></b>?<span class="muted small"> This search is sent to your search provider; nothing else from the chat is.</span>`;
+  text.querySelector("b").textContent = `“${ev.query}”`;
+  const row = document.createElement("div");
+  row.className = "ask-actions";
+  const answer = (allow, always) => { box.remove(); invoke("answer_search", { id: ev.id, allow, always }).catch(() => {}); };
+  for (const [label, cls, allow, always] of [["Search", "btn small primary", true, false], ["Search, and don't ask again in this chat", "btn small", true, true], ["Don't search", "btn small", false, false]]) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = cls; b.textContent = label;
+    b.onclick = () => answer(allow, always);
+    row.appendChild(b);
+  }
+  box.append(text, row);
+  el.appendChild(box);
+  box.scrollIntoView({ block: "nearest" });
+  // (The keyboard is not moved to it: Enter typed for something else must never approve a search.)
+}
+
 function setGenerating(on) {
   ui.generating = on;
+  if (!on) document.querySelectorAll("#messages .ask").forEach((a) => a.remove()); // an unanswered question ends with the answer
   if (on) clearHint(); // a tip or error about the previous attempt
   $("#send").textContent = on ? "Stop" : "Send";
   $("#send").classList.toggle("stop", on);
