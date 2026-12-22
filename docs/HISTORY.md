@@ -15,14 +15,50 @@ because it records the design and security decisions behind each feature. Newest
 
 ## Not yet released (from 2026-12-16)
 
-### Context: a line when a chat is nearly full, compact memory, faster loading (2026-12-22)
-- **A line when a chat is nearly full.** The engine says how many tokens the model had in view after each
-  answer; this is saved with the answer. From 75% of the context size a line above the message box says so
-  ("fills about 80% … 13K of 16K tokens"); from 90% it warns that the AI may soon be unable to answer and
-  points to a new chat or a larger context size. Answers from before this have no count and show no line.
-- **Compact context memory (Settings, off by default).** The context is kept with 8 bits a value instead of 16
-  (`--cache-type-k q8_0 --cache-type-v q8_0`), about 53% of the memory. The sizes in Settings and the memory
-  check at start count with it.
+### Coding chats: an answer that claims a change that was not made is sent back (2026-12-22)
+- **Seen:** in trials the coding model sometimes wrote "I've renamed the function…" without having changed any
+  file. The chat already said "No files were changed by this answer." under such an answer, but the false
+  sentence was still the answer.
+- **Now:** when the final text of an answer in a project chat says a file was changed, renamed or created
+  (first person or "has been …"; English and Portuguese) and no change was applied and no command ran in that
+  answer, the text is not shown as the answer. It is kept with the thought process, and the model is told that
+  nothing was written: it makes the change (asked for as always), or answers again without the claim. Once an
+  answer; if the model repeats it, the "No files were changed" line still says what is true.
+- **Limits:** other languages are not recognised (the line under the answer covers them); a sentence that only
+  sounds like a claim costs one more step.
+- **What does not count as a claim:** code shown in the answer, sentences about the answer itself ("in the
+  version below", "an example"), and sentences that say nothing was changed. The note to the model says to change
+  a file only if the user asked for that.
+- **Two reviews.** The first found nothing high, one medium (ordinary sentences such as "I've added type hints
+  in the version below" were taken for claims, and the note pushed the model to change a file nobody asked for)
+  and six low; the medium and four low were changed. The second found nothing high and two medium, both changed:
+  the fixed line "No file was changed in this answer." could appear under a change applied after the model was
+  sent back, and "I've applied the suggested changes" was not taken for a claim. Its low points (a curly
+  apostrophe, "Done.", "the changes have been made", Portuguese "não os alterei") were changed too. Left as they
+  are: the token count leaves out the held-back text; the check is off once a command has run in the answer; a
+  claim worded with "below" or "example" is let through. These last changes were not reviewed a third time.
+- **Tried in the app, on the final code:** a forced false "I've renamed the function total to sum_all" was held
+  back and the answer said that no changes were made; a real rename of a function in two files was applied and
+  reported as before; asked for an example only, the model showed the code and no answer was held back.
+
+### Decided: two text models are not kept loaded (2026-12-22)
+- **Looked at:** keeping the chat model and the coding model loaded together, to skip the wait when a coding
+  chat follows an ordinary one.
+- **On the development PC (64 GB, integrated GPU):** each of the two models (18.6 GB files) needs about 19.5 GB
+  at 16K context, so about 39 GB together; about 32 GB was free, about 26 GB after the reserve Locruss keeps for
+  Windows. They do not fit together. A switch now takes about 7 s to load with direct loading (it was 12–19 s).
+- **Decision:** dropped. It would save about 7 s a switch, only on PCs with memory for two models, and would
+  need a second engine process, memory checks for two and a way to choose which to unload. It could not be tried
+  on this PC.
+
+### Context: a line when a chat is nearly full, faster loading (2026-12-22)
+- **A line when a chat is nearly full.** The engine says how many tokens the model had in view; a count is saved
+  with each answer. From 75% of the context size a line above the message box says so ("fills about 80% … 13K
+  of 16K tokens"); from 90% it warns that the AI may soon be unable to answer and points to a new chat or a
+  larger context size. Answers from before this have no count and show no line.
+- **What the count is:** what the next message will start from, that is the conversation as the model read it
+  at the start of the answer plus the answer it wrote. Files and web pages the tools brought in during an answer
+  are not sent again and are not counted, and neither is the thinking.
 - **Faster loading.** The model file is read straight into memory (`--load-mode dio`) when the engine build
   has that option. This is found by looking for the option's own help text in the engine's files (nothing is
   run), so older builds, which stop at a flag they don't know, start as before.
@@ -32,24 +68,27 @@ because it records the design and security decisions behind each feature. Newest
   | | Load | Memory taken | Reading the prompt | Writing |
   |---|---|---|---|---|
   | As before | 12–19 s | 20.2 GB | 1124 tokens/s | 33.7 tokens/s |
-  | Compact context memory | 12 s | 19.3 GB | 462 tokens/s | 24.3 tokens/s |
   | Direct loading | 7.4 s | 21.0 GB | 1239 tokens/s | 33.8 tokens/s |
+  | Compact context memory (not kept, see below) | 12 s | 19.3 GB | 462 tokens/s | 24.3 tokens/s |
 
-  Compact saves about 1 GB at 32K here and costs about 28% of the writing speed and more than half of the
-  reading speed: worth it only when a larger context would otherwise not fit, which is why it is off by default.
   Memory figures are the drop in free memory and move by a few hundred MB between runs.
-- **What the count is:** what the next message will start from, that is the conversation as the model read it
-  at the start of the answer plus the answer it wrote. Files and web pages the tools brought in during an answer
-  are not sent again and are not counted, and neither is the thinking.
+- **Tried in the app:** the engine started in the sandbox with direct loading; answers saved their counts (136,
+  then 181 of 16384); the line appeared at 80% and 95% and not at 50% (fill levels set by hand).
 - **Two reviews:** the first found nothing high, one medium (the count included what tools had read, so a short
   project chat could warn at once; changed to the count above) and five low (four changed; one left: after a
   stopped answer, which has no count, the line shows the figure of the answer before it). The second found
   nothing high or medium and two low points about how exact the count was (high with long thinking, low when an
   answer was written over several steps): the answer's part is now worked out from its share of everything
   written.
-- **Tried in the app:** the engine started in the sandbox with direct loading; an answer saved its count (136
-  of 16384); the line appeared at 80% and 95% and not at 50%; with the compact setting on, the sizes in Settings
-  showed less memory (32K: 21.2 → 19.6 GB) and the engine started and answered with it.
+
+### Decided: no compact context memory setting (2026-12-22)
+- **What it was:** a setting, off by default, that kept the context with 8 bits a value instead of 16
+  (`--cache-type-k q8_0 --cache-type-v q8_0`), about 53% of the memory. Built, measured and tried in the app, then
+  removed the same day.
+- **Why removed:** on the development PC it saved about 1 GB at 32K (of about 20 GB) and cost about 28% of the
+  writing speed and more than half of the reading speed (table above). It only helps when one more context size
+  would otherwise not fit, and how it behaves on other graphics back ends was not known. One setting less to
+  explain.
 
 ### Coding coworker, step 3: commands you approve (2026-12-22)
 - **What:** in a coding chat with a project folder, the AI can propose a command to run there (`run_command`).

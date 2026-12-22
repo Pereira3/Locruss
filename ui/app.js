@@ -937,7 +937,6 @@ async function renderSettings() {
   const ov = ui.overview || (await call("overview"));
   await renderContextOptions();
   $("#pref-auto").checked = ov.settings.autoStart;
-  $("#pref-compact").checked = ov.settings.compactContext;
   $("#pref-updates").checked = ov.settings.checkUpdates;
   if (ov.settings.theme && ov.settings.theme !== document.documentElement.dataset.theme) applyTheme(ov.settings.theme);
   $("#app-version").textContent = b.version;
@@ -994,10 +993,9 @@ async function renderContextOptions() {
 
 const savePrefs = () => call("save_preferences", {
   ctxSize: Number($("#pref-ctx").value),
-  compactContext: $("#pref-compact").checked,
   autoStart: $("#pref-auto").checked,
   checkUpdates: $("#pref-updates").checked,
-}).then(() => { refresh(); toast("Saved. Context changes apply the next time the AI starts."); });
+}).then(() => { refresh(); toast("Saved. A new context size applies the next time the AI starts."); });
 $("#pref-updates").onchange = savePrefs;
 
 // Theme: applied at once, remembered by the window (so it is right before the page is drawn, see
@@ -1050,14 +1048,6 @@ $("#pref-ctx").onchange = async () => {
   savePrefs();
 };
 $("#pref-auto").onchange = savePrefs;
-// The memory each context size needs changes with it: the list is drawn again.
-$("#pref-compact").onchange = async () => {
-  await savePrefs();
-  await renderContextOptions();
-  // A chosen size that no longer fits is shown as Auto: saved as Auto too.
-  const saved = (await call("overview")).settings.ctxSize;
-  if (Number($("#pref-ctx").value) !== saved) savePrefs();
-};
 
 $("#set-root-change").onclick = async () => {
   const picked = await call("pick_folder");

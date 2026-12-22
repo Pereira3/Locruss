@@ -27,9 +27,6 @@ pub struct ModelInfo {
     /// A mixture-of-experts model (only a few experts work per word): it stays fast even when
     /// part of it is kept in normal memory instead of the graphics card.
     pub experts: bool,
-    /// The context is kept in the compact form (the "Compact context memory" setting): set by
-    /// whoever asks how much memory a context size needs, not read from the file.
-    pub compact_kv: bool,
 }
 
 #[derive(Debug)]
@@ -198,7 +195,6 @@ fn parse(meta: HashMap<String, Val>, file_bytes: u64) -> Result<ModelInfo> {
         None => vec![n_head as u32; n_layer as usize],
     };
     Ok(ModelInfo {
-        compact_kv: false,
         n_ctx_train: num("context_length").unwrap_or(0) as u32,
         key_len: num("attention.key_length").unwrap_or(head_dim) as u32,
         value_len: num("attention.value_length").unwrap_or(head_dim) as u32,

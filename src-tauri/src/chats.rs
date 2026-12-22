@@ -485,6 +485,34 @@ fn system_prompt(web: bool, coding: bool, project: Option<&str>, read_a_project:
 const MAX_TOOL_ROUNDS: usize = 6;
 /// Looking through a project takes more steps than a web search.
 const MAX_PROJECT_ROUNDS: usize = 14;
+
+/// Whether an answer says, in the first person or as a done thing, that a file was changed,
+/// renamed or created ("I've renamed the function", "the file has been updated", "alterei o
+/// ficheiro"). English and Portuguese. Only used to send the model back once when nothing was
+/// changed: said once too often costs one more step, never a wrong answer.
+fn claims_a_change(text: &str) -> bool {
+    use std::sync::LazyLock;
+    static CLAIM: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let done = "changed|renamed|updated|modified|fixed|created|added|removed|deleted|replaced|edited|refactored|rewritten|rewrote|implemented|applied|corrected|moved|inserted";
+        let feito = "alterad|renomead|atualizad|actualizad|modificad|corrigid|criad|adicionad|removid|apagad|substituíd|editad|aplicad|movid|inserid|mudad|trocad|acrescentad";
+        let who = r"\b(?:i(?:['’]ve| have)?|we(?:['’]ve| have)?)\s+(?:now\s+|just\s+|also\s+|already\s+|successfully\s+)*";
+        regex::Regex::new(&format!(
+            r"(?i){who}(?:{done})\b|{who}made\s+(?:\w+\s+){{0,3}}(?:changes?|edits?|updates?|modifications?)\b|\b(?:has|have) (?:now |just |also |already |successfully )*been (?:successfully )?(?:{done})\b|\bsuccessfully (?:{done})\b|^\s*(?:[-*]\s*)?(?:updated|renamed|changed|modified|fixed|created|added|removed|replaced|edited)\s+\S+\.\w+|\b(?:changes?|edits?|updates?|modifications?) (?:has|have) (?:now |just |also |already |successfully )*been (?:made|applied)\b|^[\s*]*(?:done|feito)\b[\s.!*]*$|^\s*(?:done|feito),|\b(?:alterei|renomeei|atualizei|actualizei|modifiquei|corrigi|criei|adicionei|removi|apaguei|substituí|editei|apliquei|movi|inseri|mudei|troquei|acrescentei)\b|\bfiz\s+(?:\w+\s+){{0,2}}(?:alteraç|mudanç|modificaç|correç)\w+|\b(?:foi|foram) (?:{feito})[oa]s?\b"
+        ))
+        .unwrap()
+    });
+    // Said of what was not done: "não alterei", "não foi alterado", "no files have been changed".
+    static DENIED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:não|nao|nunca|nem)\s+(?:(?:o|a|os|as|lhe|se|foi|foram)\s+)?\S+|\b(?:no|none of the|neither|nothing)\b(?:\s+\w+){0,3}\s+(?:has|have)\s+been\s+\w+").unwrap()
+    });
+    // Code shown in the answer is not a statement about the files.
+    static CODE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?s)```.*?(?:```|\z)").unwrap());
+    // "I've added type hints in the version below", "I've created an example": about the answer itself.
+    static IN_THE_ANSWER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:below|example|snippet|here is|here's|(?:i|we)(?:'d| would)?\s+suggest|abaixo|exemplo|sugiro)\b").unwrap());
+    static SENTENCE_END: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[.!?:]\s+|\n").unwrap());
+    let text = CODE.replace_all(text, "\n").replace('`', "");
+    SENTENCE_END.split(&text).any(|sentence| !IN_THE_ANSWER.is_match(sentence) && CLAIM.is_match(&DENIED.replace_all(sentence, "")))
+}
 /// Most tokens the model may write in one step of an answer in a project chat.
 const MAX_PROJECT_STEP_TOKENS: usize = 2500;
 /// Max tool calls the model may make in one turn.
@@ -1163,6 +1191,8 @@ async fn send_inner(
     let mut changes_off = false;
     // The same for a command the user did not allow.
     let mut commands_off = false;
+    // An answer that said a file was changed when none was has been sent back (once an answer).
+    let mut claim_sent_back = false;
     for round in 0..=rounds {
         let mut body = json!({"model": model_id, "messages": convo, "stream": true});
         if project_root.is_some() {
@@ -1233,6 +1263,33 @@ async fn send_inner(
             convo.push(json!({"role": "assistant", "content": out.content}));
             convo.push(json!({"role": "user", "content": "[Locruss, not the user] That was written without looking at the project, so it is a guess and was not shown as the answer. Look first: call search_files, list_files or read_file now, then answer only from what they return."}));
             continue;
+        } else if project_root.is_some()
+            && out.calls.is_empty()
+            && !out.stopped
+            && !claim_sent_back
+            // (The step after this one must still offer the tools.)
+            && round + 1 < rounds
+            // Nothing was written in this answer, and no command ran that might have written.
+            && !tools.iter().any(|t| (t.kind == "change" && t.ok) || (t.kind == "run" && t.output.is_some()))
+            && claims_a_change(&out.content)
+        {
+            // The answer says a file was changed and none was: it is not shown as the answer. The
+            // model makes the change (if it may), or answers again without the claim.
+            claim_sent_back = true;
+            if !reasoning.is_empty() {
+                reasoning.push_str("\n\n");
+            }
+            reasoning.push_str(out.content.trim());
+            let _ = channel.send(ChatEvent::Aside);
+            project_room = project_room.saturating_sub(out.content.chars().count() + 300);
+            convo.push(json!({"role": "assistant", "content": out.content}));
+            let how = if changes_off {
+                "The user rejected a change, so make no change now: answer again, and say plainly that no file was changed and what you would change."
+            } else {
+                "Only if the user asked for a file to be changed: make the change now with edit_file or create_file (read the file first), then answer. If they asked a question, or for an example or a suggestion: answer again, say that the code is a suggestion and that no file was changed."
+            };
+            convo.push(json!({"role": "user", "content": format!("[Locruss, not the user] That answer says a file was changed, renamed or created, but no file was changed in this answer: nothing was written, and the answer was not shown to the user. {how}")}));
+            continue;
         } else {
             answer.push_str(&out.content);
         }
@@ -1287,6 +1344,14 @@ async fn send_inner(
             let _ = channel.send(ChatEvent::Token { text: "\n\n".into() });
         }
     }
+    // Sent back for a claim, and then nothing was changed and nothing written as the answer: the
+    // chat still says what is true. (Text written in a step that also looked is used when it does
+    // not make the claim again, see below.)
+    let wrote = tools.iter().any(|t| (t.kind == "change" && t.ok) || (t.kind == "run" && t.output.is_some()));
+    if !stopped && claim_sent_back && !wrote && answer.trim().is_empty() && (last_aside.is_empty() || claims_a_change(&last_aside)) {
+        answer = "No file was changed in this answer.".to_string();
+        let _ = channel.send(ChatEvent::Token { text: answer.clone() });
+    }
     // The model wrote its answer in the same step as one more look, and nothing after it: that text is the answer.
     if !stopped && answer.trim().is_empty() && !last_aside.is_empty() {
         let _ = channel.send(ChatEvent::Token { text: last_aside.clone() });
@@ -1331,7 +1396,52 @@ async fn send_inner(
 
 #[cfg(test)]
 mod tests {
-    use super::{snippet_around, AllowedPages, Stats};
+    use super::{claims_a_change, snippet_around, AllowedPages, Stats};
+
+    #[test]
+    fn a_claimed_change_is_recognised() {
+        for yes in [
+            "I've renamed the function `total` to `sum_all` in calc.py.",
+            "I have successfully updated the test file.",
+            "The function has been renamed and the tests still pass.",
+            "Both files have now been updated.",
+            "I also added a check for an empty list.",
+            "Successfully created tests/test_calc.py.",
+            "Alterei o ficheiro calc.py como pediu.",
+            "A função foi renomeada para sum_all.",
+            "I've made the requested changes to both files.",
+            "Updated calc.py to handle an empty list.",
+            "Done! The function is now called sum_all.",
+            "Fiz as alterações pedidas.",
+            "No problem, I've renamed it in `calc.py`.",
+            "I've applied the suggested changes to calc.py.",
+            "Apliquei a sugestão.",
+            "Done.",
+            "I’ve renamed the function.",
+            "The changes have been made.",
+        ] {
+            assert!(claims_a_change(yes), "{yes}");
+        }
+        for no in [
+            "I have not changed any file. To rename it, change line 6 of calc.py.",
+            "The function `average` divides by the length of the list, which fails when it is empty.",
+            "You could rename `total` to `sum_all`: I would change calc.py and its test.",
+            "`functools.cache` was added in Python 3.9.",
+            "Não alterei nenhum ficheiro.",
+            "O ficheiro não foi alterado.",
+            "No files have been changed.",
+            "No changes have been made.",
+            "Ainda não os alterei.",
+            "I'd suggest a version where a check is added first.",
+            "Nothing has been modified yet.",
+            "I've added type hints in the version below:\n```python\ndef total(numbers: list) -> int:\n    return sum(numbers)\n```",
+            "I've created an example for you.",
+            "The file has this comment:\n```\n# this function has been removed\n```\nIt refers to an older version.",
+            "I can't see a file named utils.py.",
+        ] {
+            assert!(!claims_a_change(no), "{no}");
+        }
+    }
 
     #[test]
     fn search_snippets() {

@@ -25,8 +25,6 @@ pub struct Settings {
     /// Context window in tokens (how much of the conversation the model can see). 0 = Auto:
     /// the largest size that fits this PC comfortably (see context.rs).
     pub ctx_size: u32,
-    /// Keep the context in a compact form (about half the memory, slower answers). Off by default.
-    pub compact_context: bool,
     /// Start the engine automatically when the app opens (if everything is installed).
     pub auto_start: bool,
     /// Let the model search the web and read pages. Off by default for privacy.
@@ -61,7 +59,6 @@ impl Default for Settings {
             image_model: None,
             edit_model: None,
             ctx_size: 0,
-            compact_context: false,
             auto_start: true,
             web_search: false,
             from_lychnos: false,

@@ -11,8 +11,8 @@ What is still to do, **most important first**. Finished work, and the decisions 
 | 2 | Security follow-ups (residual risks) | Open |
 | 3 | Release follow-ups | Open |
 | 4 | **Coding coworker**: agent mode for a project folder (phase 5) | Steps 1 to 3 built (2 and 3 not yet released) |
-| 5 | MCP tools: local files, other apps (phase 4b) | Planned, low priority: shortly before other platforms |
-| 6 | Other platforms: **Linux**, **macOS**, **phones (Android first)** | Later |
+| 5 | Other platforms: **Linux first**, then macOS and phones (Android first) | Linux: next (needs a way to build and try it, see section 5) |
+| 6 | MCP tools: local files, other apps (phase 4b) | Lowest priority |
 
 See also **Known limitations** at the end.
 
@@ -24,7 +24,7 @@ See also **Known limitations** at the end.
 - Repositories that need a Hugging Face login (gated).
 - Joining a split model needs about twice its size in free disk space.
 - Model roles: only one text model is loaded at a time (Locruss asks before an optional switch, and the chat model
-  stays loaded during image creation when both fit). Option: keep two text models loaded when memory clearly allows.
+  stays loaded during image creation when both fit). Keeping two loaded was looked at and dropped (2026-12-22).
 
 ### Attachments
 - Old Office formats (.doc, .xls, .ppt). In Excel and OpenDocument files, charts and pictures are not read; in
@@ -126,28 +126,7 @@ See also **Known limitations** at the end.
   function or a test) and large changes across many files to struggle. The UI keeps the user in control of
   every change.
 
-## 5. MCP tools (phase 4b) — planned, low priority
-- **What:** connect Locruss to local tools and other apps through MCP servers (small separate programs that offer
-  the AI "tools": files in a folder, Git, notes, calendars, databases…), instead of building every ability in.
-- **When (decided 2026-12-09, replacing "on hold" of 2026-12-06):** not a priority. After the coding coworker and
-  the items above, and **shortly before the work on other platforms** (section 6), never after it.
-- **Condition: security and privacy come first.** It is only added if these hold:
-  - Nothing is connected by default. Each server is added by the user, who sees what program will run and what it
-    may reach (which folder, which account).
-  - Least privilege per server: only the folders and tools the user allowed; a sandbox where Windows allows it
-    (as for the attachment reader); no access to Locruss's own data folder.
-  - Approval before anything that changes data or leaves the PC (write, delete, send), shown in plain words; reading
-    can be allowed per server.
-  - Clear privacy labelling: a server that goes online is marked as such, and the "everything stays on this PC"
-    statement says exactly what a connected server changes.
-  - What a tool returns is untrusted text, treated like a web page (the prompt-injection defences in
-    `untrusted.rs`): it can't give the AI instructions or trigger other tools on its own.
-  - No server is downloaded or updated by Locruss without the user asking; pinned versions.
-  - An independent security review before release.
-- Builds on the coding coworker's permission and approval screens and on the web-search tool loop (`chats.rs`).
-- Caveat: local models choose tools and arguments less reliably than large cloud models; few tools at a time.
-
-## 6. Other platforms — lowest priority
+## 5. Other platforms — Linux next
 
 Locruss is Windows-only today. Tauri (the app framework) supports Linux, macOS, Android and iOS, so the interface
 and most of the Rust code carry over; the work is in the Windows-specific parts:
@@ -164,6 +143,19 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
 - llama.cpp and stable-diffusion.cpp publish Linux builds (CPU, Vulkan, CUDA), so engines can still be downloaded
   and run like on Windows.
 - Packaging as AppImage (updates through the Tauri updater) and/or .deb.
+- **Where the code stands (looked at 2026-12-22).** Eleven source files have Windows-only code. Some already
+  switch by system (`server.rs`, `paths.rs`, `attach.rs`, `images.rs`); these do not and need a Linux side:
+  - `sandbox.rs` (the AppContainer sandbox) and `commands.rs` (running a command under a Windows job).
+  - `engine.rs`: every engine download is a Windows build (`…-bin-win-…-x64.zip`); Linux needs its own list,
+    `.tar.gz` unpacking and file names without `.exe`.
+  - `hardware.rs` (graphics cards through DXGI), `rebrand.rs` (the carry-over from Lychnos, Windows only by
+    nature), the installer and the release workflow (Windows runner, NSIS).
+- **Order planned:** (1) the app builds and starts on Linux with engines running unsandboxed behind the same
+  "without sandbox" question as on Windows; (2) Linux engine downloads; (3) graphics card detection; (4) a Linux
+  sandbox (Landlock or bubblewrap) for the engines and the file reader; (5) packaging and updates.
+- **Not started: nothing for Linux can be built or run on the development PC yet.** It has no Linux system
+  (WSL is present without a distribution), and Linux code that was never compiled or run would add problems
+  rather than remove them. Pending decision: how Linux builds are made and tried.
 
 ### macOS
 - Apple Silicon Macs are well suited: their unified memory works like a large built-in GPU (Metal), so 8B–30B
@@ -195,6 +187,27 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
 - **Suggested order:** Android text chat with small models → reading images → iPhone → image creation as an option
   for high-end phones.
 - The figures above are estimates from published tests, not measured with Locruss.
+
+## 6. MCP tools (phase 4b) — lowest priority
+- **What:** connect Locruss to local tools and other apps through MCP servers (small separate programs that offer
+  the AI "tools": files in a folder, Git, notes, calendars, databases…), instead of building every ability in.
+- **When (decided 2026-12-22, replacing "shortly before other platforms" of 2026-12-09):** lowest priority,
+  after the work on other platforms (section 5).
+- **Condition: security and privacy come first.** It is only added if these hold:
+  - Nothing is connected by default. Each server is added by the user, who sees what program will run and what it
+    may reach (which folder, which account).
+  - Least privilege per server: only the folders and tools the user allowed; a sandbox where Windows allows it
+    (as for the attachment reader); no access to Locruss's own data folder.
+  - Approval before anything that changes data or leaves the PC (write, delete, send), shown in plain words; reading
+    can be allowed per server.
+  - Clear privacy labelling: a server that goes online is marked as such, and the "everything stays on this PC"
+    statement says exactly what a connected server changes.
+  - What a tool returns is untrusted text, treated like a web page (the prompt-injection defences in
+    `untrusted.rs`): it can't give the AI instructions or trigger other tools on its own.
+  - No server is downloaded or updated by Locruss without the user asking; pinned versions.
+  - An independent security review before release.
+- Builds on the coding coworker's permission and approval screens and on the web-search tool loop (`chats.rs`).
+- Caveat: local models choose tools and arguments less reliably than large cloud models; few tools at a time.
 
 ---
 
