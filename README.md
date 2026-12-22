@@ -89,7 +89,8 @@ Windows 10; the installer adds it only if it is missing.
 - **Setup:** choose the model for each task, install or update engines (**Check for engine updates**), download,
   import or delete models (**Verify** re-checks a downloaded model's file).
 - **Settings:** data folders with their size (**Open** / **Delete all**), web search, theme (Gray, Dark or Light),
-  context size, autostart.
+  context size (and an optional compact form of it that takes about half the memory and is slower), autostart. A
+  line above the message box says when a chat has nearly filled the context.
 - **Dictation (optional):** after a one-time download in **Setup → AI engines → Speech engine**, click the microphone in the
   chat, speak, and click it again: what you said appears in the message box for you to check and send. Your
   voice is turned into text on this PC by whisper.cpp, which Locruss only ever runs inside the Windows sandbox

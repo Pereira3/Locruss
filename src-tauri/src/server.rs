@@ -39,11 +39,13 @@ pub struct Status {
     pub vision: bool,
     /// Context size the engine runs with (0 when stopped).
     pub ctx_size: u32,
+    /// The engine runs with the compact context memory.
+    pub compact_context: bool,
 }
 
 impl Status {
     fn stopped() -> Self {
-        Status { phase: Phase::Stopped, message: "No model currently running.".into(), model: None, engine: None, vision: false, ctx_size: 0 }
+        Status { phase: Phase::Stopped, message: "No model currently running.".into(), model: None, engine: None, vision: false, ctx_size: 0, compact_context: false }
     }
 }
 
@@ -337,8 +339,34 @@ pub struct StartArgs {
     pub mmproj: Option<PathBuf>,
     /// Already checked against the model's limit and the free memory (context.rs).
     pub ctx_size: u32,
+    /// Keep the context in the compact form (the user's setting).
+    pub compact_kv: bool,
     /// Shown to the user when the context differs from what they chose.
     pub note: Option<String>,
+}
+
+/// Whether this engine build has `--load-mode dio` (older ones stop at a flag they don't know).
+/// Looked for in the engine's own files: nothing is run. Remembered for each installed build.
+fn knows_direct_loading(engine: &Installed) -> bool {
+    static KNOWN: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());
+    if let Some((_, _, yes)) = KNOWN.lock().unwrap().iter().find(|(id, version, _)| *id == engine.id && *version == engine.version) {
+        return *yes;
+    }
+    // (Reading the files takes a moment: not while holding the list, and not in the way of other work.)
+    let yes = tokio::task::block_in_place(|| files_know_direct_loading(&engine.bin_dir));
+    KNOWN.lock().unwrap().push((engine.id.clone(), engine.version.clone(), yes));
+    yes
+}
+
+fn files_know_direct_loading(bin_dir: &Path) -> bool {
+    // The words of the engine's own help for the mode, in the part of it that reads the options.
+    const WORDS: &[u8] = b"dio: use DirectIO";
+    fs::read_dir(bin_dir).into_iter().flatten().flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let ours = ["llama-common", "llama.", "libllama", "llama-server"].iter().any(|start| name.starts_with(start));
+        ours && entry.metadata().is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024 * 1024)
+            && fs::read(entry.path()).is_ok_and(|bytes| bytes.windows(WORDS.len()).any(|w| w == WORDS))
+    })
 }
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -516,12 +544,14 @@ impl Server {
             s.engine = Some(a.engine.id.clone());
             s.vision = a.mmproj.is_some();
             s.ctx_size = a.ctx_size;
+            s.compact_context = a.compact_kv;
         }
         if phase == Phase::Stopped {
             s.model = None;
             s.engine = None;
             s.vision = false;
             s.ctx_size = 0;
+            s.compact_context = false;
         }
         let _ = app.emit("engine-status", s.clone());
     }
@@ -579,6 +609,15 @@ impl Server {
         add(&["--parallel", "1"]);
         add(&["--alias", &a.model_id]);
         add(&["--jinja", "--no-webui"]); // llama.cpp's own chat page isn't used
+        if a.compact_kv {
+            // 8 bits a value instead of 16: about half the memory, slower (measured 2026-12-22).
+            add(&["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]);
+        }
+        // The model file is read straight into memory: the fastest way to load it, and the one
+        // with the lowest peak (measured 2026-12-06 and 2026-12-22). Only builds that know it.
+        if knows_direct_loading(&a.engine) {
+            add(&["--load-mode", "dio"]);
+        }
         if let Some(p) = &a.mmproj {
             args.push("--mmproj".into());
             args.push(p.clone().into());
@@ -947,6 +986,21 @@ mod port_tests {
 #[cfg(test)]
 mod tests {
     use super::is_engine_setting;
+
+    #[test]
+    fn direct_loading_is_only_used_by_engines_that_have_it() {
+        let dir = std::env::temp_dir().join(format!("locruss-server-test-{}", crate::attach::new_id().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // An older build: the option exists nowhere in its files.
+        std::fs::write(dir.join("llama-common.dll"), b"...--no-mmap  do not memory-map model...").unwrap();
+        // (Words in a file that is not the engine's option reader don't count.)
+        std::fs::write(dir.join("notes.txt"), b"dio: use DirectIO if available").unwrap();
+        assert!(!super::files_know_direct_loading(&dir));
+        std::fs::write(dir.join("llama-common.dll"), b"...- dio: use DirectIO if available...").unwrap();
+        assert!(super::files_know_direct_loading(&dir));
+        assert!(!super::files_know_direct_loading(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn engine_settings_and_credentials_are_not_passed_on() {

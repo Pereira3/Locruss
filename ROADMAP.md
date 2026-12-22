@@ -23,10 +23,6 @@ See also **Known limitations** at the end.
 ### Models and memory
 - Repositories that need a Hugging Face login (gated).
 - Joining a split model needs about twice its size in free disk space.
-- Context: a quantized KV cache option (`--cache-type-k q8_0`) to halve its memory; warn during a chat when the conversation
-  approaches the context limit.
-- Load mode: llama.cpp's `--load-mode dio` loaded fastest in the 2026-12-06 measurements; make it the default once
-  Locruss detects the engine version (older builds don't have the flag).
 - Model roles: only one text model is loaded at a time (Locruss asks before an optional switch, and the chat model
   stays loaded during image creation when both fit). Option: keep two text models loaded when memory clearly allows.
 
@@ -215,7 +211,3 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
     terms allow.
 - Revisit only if a clean, official way to get a video's content appears. Users can still paste a transcript or
   notes into the chat and ask for a summary.
-
-### Coding chats can read your project, not change it
-- With a project folder added, a coding chat can list, read and search its files. It cannot change files or run
-  commands yet (coworker step 2): copy the proposed code into your files yourself.

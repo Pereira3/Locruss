@@ -30,9 +30,12 @@ fn is_full_context_layer(arch: &str, layer: usize) -> Option<bool> {
     }
 }
 
-/// Bytes of KV cache for `ctx` tokens (16-bit cache, llama.cpp's default).
+/// Bytes of KV cache for `ctx` tokens: 16 bits a value (llama.cpp's default), or the compact
+/// form (q8_0: 34 bytes for every 32 values).
 pub fn kv_bytes(info: &ModelInfo, ctx: u32) -> u64 {
-    let per_token_layer = |l: usize| (info.n_head_kv[l] as u64).saturating_mul((info.key_len as u64 + info.value_len as u64) * 2);
+    let values = info.key_len as u64 + info.value_len as u64;
+    let bytes = if info.compact_kv { values * 17 / 16 } else { values * 2 };
+    let per_token_layer = |l: usize| (info.n_head_kv[l] as u64).saturating_mul(bytes);
     (0..info.n_layer as usize)
         .map(|l| {
             let tokens = match (info.sliding_window, is_full_context_layer(&info.arch, l)) {
@@ -155,6 +158,7 @@ mod tests {
 
     fn qwen30b() -> ModelInfo {
         ModelInfo {
+            compact_kv: false,
             arch: "qwen3moe".into(),
             n_layer: 48,
             n_ctx_train: 262144,
@@ -194,6 +198,14 @@ mod tests {
         assert_eq!(auto_ctx(&qwen30b(), &cpu, None), 32768);
         let small = pc(32.0, None); // more than half of 32 GB for the model itself: no room for a big context
         assert!(auto_ctx(&qwen30b(), &small, None) <= 8192);
+    }
+
+    #[test]
+    fn the_compact_context_takes_about_half_the_memory() {
+        let (plain, compact) = (qwen30b(), ModelInfo { compact_kv: true, ..qwen30b() });
+        let share = kv_bytes(&compact, 32768) as f64 / kv_bytes(&plain, 32768) as f64;
+        assert!((0.52..0.54).contains(&share), "{share}");
+        assert!(need_gb(&compact, 65536) < need_gb(&plain, 65536) && need_gb(&compact, 65536) > need_gb(&plain, 32768));
     }
 
     /// An ordinary (not mixture-of-experts) model of about 9 GB, like Qwen3 14B.

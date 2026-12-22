@@ -15,6 +15,42 @@ because it records the design and security decisions behind each feature. Newest
 
 ## Not yet released (from 2026-12-16)
 
+### Context: a line when a chat is nearly full, compact memory, faster loading (2026-12-22)
+- **A line when a chat is nearly full.** The engine says how many tokens the model had in view after each
+  answer; this is saved with the answer. From 75% of the context size a line above the message box says so
+  ("fills about 80% … 13K of 16K tokens"); from 90% it warns that the AI may soon be unable to answer and
+  points to a new chat or a larger context size. Answers from before this have no count and show no line.
+- **Compact context memory (Settings, off by default).** The context is kept with 8 bits a value instead of 16
+  (`--cache-type-k q8_0 --cache-type-v q8_0`), about 53% of the memory. The sizes in Settings and the memory
+  check at start count with it.
+- **Faster loading.** The model file is read straight into memory (`--load-mode dio`) when the engine build
+  has that option. This is found by looking for the option's own help text in the engine's files (nothing is
+  run), so older builds, which stop at a flag they don't know, start as before.
+- **Measured (2026-12-22, Qwen3-Coder 30B-A3B, 32K context, Vulkan on an Intel Arc integrated GPU, build
+  12977; a prompt of about 6000 tokens, then about 180 tokens written):**
+
+  | | Load | Memory taken | Reading the prompt | Writing |
+  |---|---|---|---|---|
+  | As before | 12–19 s | 20.2 GB | 1124 tokens/s | 33.7 tokens/s |
+  | Compact context memory | 12 s | 19.3 GB | 462 tokens/s | 24.3 tokens/s |
+  | Direct loading | 7.4 s | 21.0 GB | 1239 tokens/s | 33.8 tokens/s |
+
+  Compact saves about 1 GB at 32K here and costs about 28% of the writing speed and more than half of the
+  reading speed: worth it only when a larger context would otherwise not fit, which is why it is off by default.
+  Memory figures are the drop in free memory and move by a few hundred MB between runs.
+- **What the count is:** what the next message will start from, that is the conversation as the model read it
+  at the start of the answer plus the answer it wrote. Files and web pages the tools brought in during an answer
+  are not sent again and are not counted, and neither is the thinking.
+- **Two reviews:** the first found nothing high, one medium (the count included what tools had read, so a short
+  project chat could warn at once; changed to the count above) and five low (four changed; one left: after a
+  stopped answer, which has no count, the line shows the figure of the answer before it). The second found
+  nothing high or medium and two low points about how exact the count was (high with long thinking, low when an
+  answer was written over several steps): the answer's part is now worked out from its share of everything
+  written.
+- **Tried in the app:** the engine started in the sandbox with direct loading; an answer saved its count (136
+  of 16384); the line appeared at 80% and 95% and not at 50%; with the compact setting on, the sizes in Settings
+  showed less memory (32K: 21.2 → 19.6 GB) and the engine started and answered with it.
+
 ### Coding coworker, step 3: commands you approve (2026-12-22)
 - **What:** in a coding chat with a project folder, the AI can propose a command to run there (`run_command`).
   The chat shows the exact command, the program file that would start and the folder, with **Run**, **Run with

@@ -318,6 +318,7 @@ document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => switchView(t
 
 function setStatus(s) {
   ui.status = s;
+  renderCtxLine(); // the context size may have changed
   renderStatus();
   const power = $("#power");
   power.textContent = s.phase === "stopped" || s.phase === "error" ? "Start" : "Stop";
@@ -936,6 +937,7 @@ async function renderSettings() {
   const ov = ui.overview || (await call("overview"));
   await renderContextOptions();
   $("#pref-auto").checked = ov.settings.autoStart;
+  $("#pref-compact").checked = ov.settings.compactContext;
   $("#pref-updates").checked = ov.settings.checkUpdates;
   if (ov.settings.theme && ov.settings.theme !== document.documentElement.dataset.theme) applyTheme(ov.settings.theme);
   $("#app-version").textContent = b.version;
@@ -992,9 +994,10 @@ async function renderContextOptions() {
 
 const savePrefs = () => call("save_preferences", {
   ctxSize: Number($("#pref-ctx").value),
+  compactContext: $("#pref-compact").checked,
   autoStart: $("#pref-auto").checked,
   checkUpdates: $("#pref-updates").checked,
-}).then(() => { refresh(); toast("Saved. A new context size applies the next time the AI starts."); });
+}).then(() => { refresh(); toast("Saved. Context changes apply the next time the AI starts."); });
 $("#pref-updates").onchange = savePrefs;
 
 // Theme: applied at once, remembered by the window (so it is right before the page is drawn, see
@@ -1047,6 +1050,14 @@ $("#pref-ctx").onchange = async () => {
   savePrefs();
 };
 $("#pref-auto").onchange = savePrefs;
+// The memory each context size needs changes with it: the list is drawn again.
+$("#pref-compact").onchange = async () => {
+  await savePrefs();
+  await renderContextOptions();
+  // A chosen size that no longer fits is shown as Auto: saved as Auto too.
+  const saved = (await call("overview")).settings.ctxSize;
+  if (Number($("#pref-ctx").value) !== saved) savePrefs();
+};
 
 $("#set-root-change").onclick = async () => {
   const picked = await call("pick_folder");
@@ -1923,7 +1934,25 @@ $("#to-bottom").onclick = () => {
 function watchSize(el) { grow.observe(el); }
 
 /// `latest`: go to the newest message (another chat opened, or the user just sent something).
+/// A line above the message box when the chat has nearly filled what the model can keep in view.
+function renderCtxLine() {
+  const line = $("#ctx-line");
+  const stats = [...(ui.chat?.messages || [])].reverse().find((m) => m.stats?.contextUsed)?.stats;
+  // Measured against the size the AI runs with now (or ran with then, when it is stopped).
+  const size = ui.status?.ctxSize || stats?.contextSize || 0;
+  const share = stats && size ? stats.contextUsed / size : 0;
+  line.classList.toggle("hidden", share < 0.75);
+  line.classList.toggle("ctx-full", share >= 0.9);
+  if (share < 0.75) { line.replaceChildren(); return; }
+  const k = (n) => (n < 10240 ? (n / 1024).toFixed(1) : Math.round(n / 1024)) + "K";
+  const amount = `${k(Math.min(stats.contextUsed, size))} of ${k(size)} tokens`;
+  line.textContent = share >= 0.9
+    ? `⚠ This chat has almost filled what the AI can keep in view (${amount}). It may soon be unable to answer here: start a new chat, or choose a larger context size in Settings.`
+    : `This chat fills about ${Math.round(share * 100)}% of what the AI can keep in view (${amount}). For a new subject, start a new chat.`;
+}
+
 function renderMessages(latest = false) {
+  renderCtxLine();
   const box = $("#messages");
   if (latest) scroller.stick = true;
   const keep = box.scrollTop;

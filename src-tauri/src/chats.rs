@@ -48,12 +48,18 @@ pub struct Stats {
     /// Tokens the model wrote (all rounds, thinking included).
     pub tokens: u64,
     pub tokens_per_second: f64,
+    /// How much of the conversation the model had in view after this answer, in tokens, and how
+    /// much it can have (the context size). 0 = not known (answers from before this existed).
+    #[serde(default)]
+    pub context_used: u64,
+    #[serde(default)]
+    pub context_size: u32,
 }
 
 impl Stats {
     /// From the per-round totals reported by the engine; None when it reported nothing.
     fn from_totals(tokens: u64, ms: f64) -> Option<Stats> {
-        (tokens > 0 && ms > 0.0).then(|| Stats { tokens, tokens_per_second: (tokens as f64 * 1000.0 / ms * 10.0).round() / 10.0 })
+        (tokens > 0 && ms > 0.0).then(|| Stats { tokens, tokens_per_second: (tokens as f64 * 1000.0 / ms * 10.0).round() / 10.0, context_used: 0, context_size: 0 })
     }
 }
 
@@ -498,6 +504,9 @@ struct RoundOutput {
     /// From llama-server's `timings` in the last chunk: tokens written and the time it took.
     predicted_n: u64,
     predicted_ms: f64,
+    /// Also from `timings`: the tokens the model had in view before it began to write, kept from
+    /// before or read now (0 = the engine build does not say).
+    read_n: u64,
 }
 
 /// Sends one request to the engine and streams the answer. Tool calls arrive in pieces and
@@ -529,6 +538,7 @@ async fn stream_round(
         stopped: false,
         predicted_n: 0,
         predicted_ms: 0.0,
+        read_n: 0,
     };
     let mut stream = resp.bytes_stream();
     // Bytes, and decoded a whole line at a time: a character can arrive split across two pieces.
@@ -557,6 +567,10 @@ async fn stream_round(
             if let (Some(n), Some(ms)) = (v["timings"]["predicted_n"].as_u64(), v["timings"]["predicted_ms"].as_f64()) {
                 out.predicted_n = n;
                 out.predicted_ms = ms;
+                // (Without the kept part the count would be only what was new: not used then.)
+                if let (Some(kept), Some(read)) = (v["timings"]["cache_n"].as_u64(), v["timings"]["prompt_n"].as_u64()) {
+                    out.read_n = kept.saturating_add(read);
+                }
             }
             let delta = &v["choices"][0]["delta"];
             if let Some(t) = delta["reasoning_content"].as_str().filter(|t| !t.is_empty()) {
@@ -1133,6 +1147,12 @@ async fn send_inner(
     let mut last_aside = String::new(); // project chats: the last text written in a step that also looked
     let mut stopped = false;
     let (mut tokens, mut ms) = (0u64, 0f64);
+    // For the "this chat is nearly full" line: what the next message will start from. That is the
+    // conversation as the first round read it, plus the answer written in the last one. What the
+    // tools brought in between (files, web pages) is not sent again, so it is not counted, and
+    // neither is the thinking. The answer's share of the tokens written is taken from its share
+    // of the characters written (`written_chars`: text, thinking and tool requests of all rounds).
+    let (mut history_n, mut written_chars) = (0u64, 0u64);
     let mut allowed = AllowedPages::default();
     for m in chat.messages.iter().filter(|m| m.role == "user") {
         allowed.add_from_text(&m.content);
@@ -1179,6 +1199,10 @@ async fn send_inner(
         let (api_url, api_key) = server.api_checked().await.map_err(|e| anyhow!(e))?;
         let offered = body.get("tools").is_some();
         let mut out = stream_round(http, &api_url, &api_key, body, channel, &cancel).await?;
+        if history_n == 0 {
+            history_n = out.read_n;
+        }
+        let round_chars = (out.content.chars().count() + out.reasoning.chars().count() + out.calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>()) as u64;
         // A tool is only run in a step that offered tools: with web search off, in the last step, or
         // in a chat that read a project, a call the model writes anyway is dropped.
         if !offered {
@@ -1214,6 +1238,7 @@ async fn send_inner(
         }
         tokens += out.predicted_n;
         ms += out.predicted_ms;
+        written_chars += round_chars;
         if out.stopped {
             stopped = true;
             break;
@@ -1267,6 +1292,10 @@ async fn send_inner(
         let _ = channel.send(ChatEvent::Token { text: last_aside.clone() });
         answer = last_aside;
     }
+    let written_n = match written_chars {
+        0 => 0,
+        all => (tokens.saturating_mul(answer.chars().count() as u64) / all).min(tokens),
+    };
     if stopped {
         answer.push_str("\n\n*(stopped)*");
     }
@@ -1278,7 +1307,7 @@ async fn send_inner(
         model: Some(model_id.into()),
         tools,
         // A stopped answer has no final timings, so its numbers would be incomplete.
-        stats: if stopped { None } else { Stats::from_totals(tokens, ms) },
+        stats: if stopped { None } else { Stats::from_totals(tokens, ms).map(|s| Stats { context_used: if history_n > 0 { history_n + written_n } else { 0 }, context_size: status.ctx_size, ..s }) },
         attachments: vec![],
         image_request: false,
         created: now(),

@@ -1464,6 +1464,7 @@ async fn loaded_model_need_gb(paths: &paths::Paths, status: &server::Status) -> 
         .map_or(0, |m| m.len());
     let mut info = tokio::task::spawn_blocking(move || gguf::read(&model_path)).await.ok()?.ok()?;
     info.file_bytes = info.file_bytes.saturating_add(mmproj);
+    info.compact_kv = status.compact_context;
     Some(context::need_gb(&info, status.ctx_size))
 }
 
@@ -1697,6 +1698,7 @@ async fn start_model(app: &AppHandle, state: &AppState, model_id: String) -> Res
     let chosen = gguf::read(&model_path).map_err(err).and_then(|mut info| {
         // The vision add-on is loaded too.
         info.file_bytes = info.file_bytes.saturating_add(mmproj_bytes);
+        info.compact_kv = s.compact_context;
         context::choose_for_start(&info, s.ctx_size, &state.hardware, build, hardware::available_ram_gb()).map_err(err)
     });
     let (ctx_size, note) = match chosen {
@@ -1707,7 +1709,7 @@ async fn start_model(app: &AppHandle, state: &AppState, model_id: String) -> Res
         }
     };
 
-    let args = StartArgs { engine, model_path, mmproj, model_id, model_name, ctx_size, note };
+    let args = StartArgs { engine, model_path, mmproj, model_id, model_name, ctx_size, compact_kv: s.compact_context, note };
     let run = state.server.start(app, &state.local_http, &paths, args).await.map_err(err)?;
     // Watchdog: notice if the engine stops on its own later.
     let app = app.clone();
@@ -1751,6 +1753,7 @@ async fn context_options(state: State<'_, AppState>) -> Res<ContextChoices> {
             // (and Auto) are the ones the start check will use.
             let add_on = models::find(&paths, m).filter(|c| models::has_vision(&paths, c)).map(|c| models::mmproj_path(&paths, &c.id));
             info.file_bytes = info.file_bytes.saturating_add(add_on.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |f| f.len()));
+            info.compact_kv = s.compact_context;
             Some(info)
         }
         None => None,
@@ -2231,11 +2234,12 @@ async fn clear_folder(app: AppHandle, state: State<'_, AppState>, key: String) -
 }
 
 #[tauri::command]
-fn save_preferences(state: State<AppState>, ctx_size: u32, auto_start: bool, check_updates: bool) -> Res<()> {
+fn save_preferences(state: State<AppState>, ctx_size: u32, compact_context: bool, auto_start: bool, check_updates: bool) -> Res<()> {
     // 0 = Auto. Explicit sizes are still checked against the model and free memory at start.
     let ctx = if ctx_size == 0 { 0 } else { ctx_size.clamp(context::MIN_CTX, 262_144) };
     state.update_settings(|s| {
         s.ctx_size = ctx;
+        s.compact_context = compact_context;
         s.auto_start = auto_start;
         s.check_updates = check_updates;
     })
