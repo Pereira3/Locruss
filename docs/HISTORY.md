@@ -15,6 +15,44 @@ because it records the design and security decisions behind each feature. Newest
 
 ## Not yet released (from 2026-12-16)
 
+### Linux: a first version that builds and runs (2026-12-22)
+- **Why now:** Linux was moved ahead of MCP tools. Ubuntu 24.04 was installed under WSL on the development PC
+  to build and try it; everything below was tried there, as an ordinary user, and nowhere else.
+- **What was needed.** Most of the code already compiled for Linux: 22 errors in three files. Added:
+  - **Engines:** llama.cpp's and stable-diffusion.cpp's Linux downloads (CPU and Vulkan), `.tar.gz` unpacking
+    (nothing outside the folder; a link in the download is written as a copy of the file, so the engine's folder
+    never holds links), program marks kept, and only the builds published for the system are offered.
+  - **Starting an engine:** no sandbox on Linux yet, so the same question as on Windows is asked first, with its
+    own wording. The engine gets a reduced environment, and Linux ends it when Locruss ends (tied to a thread
+    that lives as long as the engine, because Linux ties this to the starting thread). Whether the port really
+    is the engine's is read from `/proc`.
+  - **Commands in coding chats:** found on the PATH under the name asked (what the name leads to is checked
+    too), in a session of their own, ended with everything they started on Stop, at the time limit and when
+    Locruss closes; lower-case proxy variables; a PATH without folders of the project.
+  - **Data folder:** always owner-checked and private to the user (`chmod 700`); network disks recognised from
+    the system's list of mounts; Linux system folders refused as projects.
+  - **Graphics cards:** read from the system's device list, named from `pci.ids`; memory from the AMD driver or
+    `nvidia-smi`.
+  - **Window:** dictation and self-update are hidden or refused with the reason; wording that named Windows.
+  - **Package:** `tauri.linux.conf.json` builds a `.deb`.
+- **Left Windows-only on purpose:** PDF, Office and image attachments, dictation and joining a split model are
+  only ever done inside a sandbox, and Linux has none yet.
+- **Tried:** 114 automated tests pass on Linux (122 on Windows). In the app: first run, the CPU chat engine and
+  the CPU image engine installed from inside it, a model download resumed after an interruption, the question
+  answered with Cancel (engine not started) and with yes (remembered), a chat (about 15 tokens/s on the
+  processor), the engine ended when Locruss was killed, a project folder linked in a coding chat, the `.deb`
+  built, installed and started. The Vulkan engines were downloaded and run, and refused for finding no
+  graphics card, which WSL does not have.
+- **Not shown by these trials:** a command approved through the window. The small coding model that fits a
+  processor-only trial (Qwen2.5-Coder 7B) wrote its tool calls as plain text, so no command was proposed;
+  running, stopping and ending commands is covered by the automated tests.
+- **Two reviews.** The first found nothing high, two medium (the data folder was not made private inside the
+  home folder; what a command had started outlived Locruss closing) and 18 low. The second, of the fixes, found
+  nothing high and two medium (all of `/var` and `/run` refused as project folders; a card's memory
+  over-estimated from its memory window, now left unknown). All four and most low points were changed. Left:
+  a program that leaves a command's group on purpose, and what a command started if Locruss crashes; no memory
+  caps; behaviour inside other packaging. The last fixes were not reviewed a third time.
+
 ### Coding chats: an answer that claims a change that was not made is sent back (2026-12-22)
 - **Seen:** in trials the coding model sometimes wrote "I've renamed the function…" without having changed any
   file. The chat already said "No files were changed by this answer." under such an answer, but the false

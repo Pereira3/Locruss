@@ -30,6 +30,9 @@ html5ever = "0.40"
 dirs = "6"
 regex = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# Linux engines are published as .tar.gz files.
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
 sysinfo = "0.37"
 sha2 = "0.10"
 getrandom = "0.3"
@@ -41,6 +44,10 @@ pdf-extract = "0.12"
 socket2 = "0.6"
 base64 = "0.22"
 fax = "0.3.0"
+
+# Linux: ending a command with everything it started, and who owns a file.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Graphics_Dxgi", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_NetworkManagement_IpHelper", "Win32_Security_Isolation", "Win32_System_Pipes", "Win32_System_Registry"] }

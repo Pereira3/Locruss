@@ -153,6 +153,55 @@ pub fn find(id: &str) -> Option<&'static Build> {
     BUILDS.iter().find(|b| b.id == id)
 }
 
+/// The release file of a build for Linux on an ordinary (x86-64) PC, where one is published and
+/// Locruss has been tried with it. The chat engine is built on Ubuntu 22.04 and the image engine
+/// on Ubuntu 24.04: both need a system at least that recent.
+fn linux_asset(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "llama-vulkan" => r"^llama-b\d+-bin-ubuntu-vulkan-x64\.tar\.gz$",
+        "llama-cpu" => r"^llama-b\d+-bin-ubuntu-x64\.tar\.gz$",
+        "sd-vulkan" => r"^sd-master-[0-9a-f]+-bin-Linux-Ubuntu-[\d.]+-x86_64-vulkan\.zip$",
+        "sd-cpu" => r"^sd-master-[0-9a-f]+-bin-Linux-Ubuntu-[\d.]+-x86_64\.zip$",
+        _ => return None,
+    })
+}
+
+impl Build {
+    /// The release file for this system, and a second one some builds need; `None` when the
+    /// build is not published for this system.
+    fn assets(&self) -> Option<(&'static str, Option<&'static str>)> {
+        if cfg!(windows) {
+            Some((self.asset, self.extra_asset))
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            linux_asset(self.id).map(|a| (a, None))
+        } else {
+            None
+        }
+    }
+
+    /// Whether this build can be installed on this system.
+    pub fn here(&self) -> bool {
+        self.assets().is_some()
+    }
+
+    /// The program's file name on this system.
+    fn program(&self) -> &'static str {
+        if cfg!(windows) { self.exe } else { self.exe.trim_end_matches(".exe") }
+    }
+}
+
+/// A recommendation with only builds that exist for this system.
+fn for_this_system(mut r: Recommendation) -> Recommendation {
+    let here = |id: &String| find(id).is_some_and(|b| b.here());
+    r.fallbacks.retain(here);
+    if !here(&r.build) && !r.fallbacks.is_empty() {
+        r.build = r.fallbacks.remove(0);
+        let label = find(&r.build).map_or("", |b| b.label);
+        r.reason = format!("{}. The build made for it is not available for this system yet, so \"{label}\" is used.", r.reason.split(": ").next().unwrap_or_default().trim().replace(" (0 GB)", ""));
+    }
+    r
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Recommendation {
@@ -174,6 +223,10 @@ pub fn recommend_image(hw: &Hardware) -> Recommendation {
 }
 
 pub fn recommend(hw: &Hardware) -> Recommendation {
+    for_this_system(recommend_any(hw))
+}
+
+fn recommend_any(hw: &Hardware) -> Recommendation {
     let rec = |build: &str, reason: String, fallbacks: &[&str]| Recommendation {
         build: build.into(),
         reason,
@@ -284,7 +337,8 @@ fn unchanged(dir: &Path, files: &[FileMark]) -> Result<()> {
     let now = files_under(dir)?;
     for extra in now.iter().filter(|p| !files.iter().any(|f| f.path == **p)) {
         let lower = extra.to_lowercase();
-        if [".exe", ".dll", ".bat", ".cmd", ".com", ".ps1"].iter().any(|x| lower.ends_with(x)) {
+        // (On Linux: libraries, and any file marked as a program.)
+        if [".exe", ".dll", ".bat", ".cmd", ".com", ".ps1", ".so"].iter().any(|x| lower.ends_with(x)) || lower.contains(".so.") || marked_as_program(&dir.join(extra)) {
             bail!("{extra} was added after the engine was installed");
         }
     }
@@ -353,7 +407,7 @@ impl Installed {
 }
 
 fn exe_name(id: &str) -> &'static str {
-    find(id).map_or("llama-server.exe", |b| b.exe)
+    find(id).map_or(if cfg!(windows) { "llama-server.exe" } else { "llama-server" }, |b| b.program())
 }
 
 const SANDBOX_NOTE: &str = "sandbox.ok";
@@ -430,8 +484,9 @@ async fn find_release(http: &reqwest::Client, build: &Build) -> Result<(String, 
         .context("GitHub refused the request (try again in a few minutes)")?
         .json()
         .await?;
-    let main_re = Regex::new(build.asset)?;
-    let extra_re = build.extra_asset.map(Regex::new).transpose()?;
+    let Some((asset, extra_asset)) = build.assets() else { bail!("the {} engine ({}) is not available for this system", build.engine, build.label) };
+    let main_re = Regex::new(asset)?;
+    let extra_re = extra_asset.map(Regex::new).transpose()?;
     for rel in releases {
         let Some(main) = rel.assets.iter().position(|a| main_re.is_match(&a.name)) else { continue };
         let extra = match &extra_re {
@@ -467,7 +522,7 @@ async fn move_dir(from: &Path, to: &Path, tries: u32) -> io::Result<()> {
 /// Tests the unpacked build and puts it in place of the installed one, which is only deleted once
 /// the new one is complete (it is moved aside first, and moved back if anything fails).
 async fn place(app: &AppHandle, paths: &Paths, build: &Build, id: &str, task: &str, staging: &Path, version: String) -> Result<Installed> {
-    let exe = find_file(staging, build.exe).ok_or_else(|| anyhow!("the download does not contain {}", build.exe))?;
+    let exe = find_file(staging, build.program()).ok_or_else(|| anyhow!("the download does not contain {}", build.program()))?;
     let rel_bin = exe.parent().unwrap().strip_prefix(staging)?.to_path_buf();
 
     emit(app, task, "Testing the engine", 0, 0);
@@ -573,7 +628,7 @@ pub async fn install(
             .await?;
         emit(app, &task, "Unpacking", 0, 0);
         let (zp, st) = (zip_path.clone(), staging.clone());
-        tokio::task::spawn_blocking(move || unzip(&zp, &st)).await??;
+        tokio::task::spawn_blocking(move || unpack(&zp, &st)).await??;
     }
 
     // From here on a failure leaves nothing half-installed: the unpacked copy is removed and an
@@ -589,12 +644,111 @@ pub async fn install(
     Ok(info)
 }
 
+/// Whether Linux would start the file as a program.
+fn marked_as_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Marks an unpacked file as a program when the download says it is one (Linux).
+fn keep_program_mark(path: &Path, mode: Option<u32>) {
+    #[cfg(unix)]
+    if mode.is_some_and(|m| m & 0o111 != 0) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+fn unpack(archive: &Path, dest: &Path) -> Result<()> {
+    if archive.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with(".tar.gz")) {
+        untar(archive, dest)
+    } else {
+        unzip(archive, dest)
+    }
+}
+
+/// Unpacks a `.tar.gz` (how Linux engines are published). Nothing is written outside `dest`, and
+/// no links: a link in the download is a second name for a file in the same folder
+/// (`libllama.so` for `libllama.so.1`), and is written as a copy of that file.
+fn untar(tar_path: &Path, dest: &Path) -> Result<()> {
+    use std::path::Component;
+    let plain = |p: &Path| p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) && p.components().any(|c| matches!(c, Component::Normal(_)));
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(tar_path)?));
+    // (Where the copy goes, and the file it is a copy of.)
+    let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for entry in archive.entries().context("the downloaded file is damaged")? {
+        let mut entry = entry.context("the downloaded file is damaged")?;
+        let rel = entry.path().context("the downloaded file is damaged")?.into_owned();
+        let kind = entry.header().entry_type();
+        if kind.is_dir() && !plain(&rel) {
+            continue; // "./"
+        }
+        if !plain(&rel) {
+            bail!("the download has a file outside its own folder ({})", rel.display());
+        }
+        let out = dest.join(&rel);
+        if kind.is_dir() {
+            fs::create_dir_all(&out)?;
+        } else if kind.is_file() {
+            if let Some(p) = out.parent() {
+                fs::create_dir_all(p)?;
+            }
+            let mut f = fs::File::create(&out)?;
+            io::copy(&mut entry, &mut f)?;
+            drop(f);
+            keep_program_mark(&out, entry.header().mode().ok());
+        } else if kind.is_symlink() || kind.is_hard_link() {
+            let target = entry.link_name().context("the downloaded file is damaged")?.context("the download has a link that leads nowhere")?.into_owned();
+            // The first kind names a file beside it; the second a file by its place in the download.
+            let from = if kind.is_symlink() {
+                if target.components().count() != 1 || !plain(&target) {
+                    bail!("the download has a link that leaves its folder ({})", rel.display());
+                }
+                out.with_file_name(&target)
+            } else {
+                if !plain(&target) {
+                    bail!("the download has a link that leaves its folder ({})", rel.display());
+                }
+                dest.join(&target)
+            };
+            links.push((out, from));
+        } else if !matches!(kind, tar::EntryType::XGlobalHeader | tar::EntryType::XHeader | tar::EntryType::GNULongName | tar::EntryType::GNULongLink) {
+            bail!("the download has something that is not a file ({})", rel.display());
+        }
+    }
+    // A link may lead to another link: copied in rounds, until none is left.
+    while !links.is_empty() {
+        let before = links.len();
+        links.retain(|(out, from)| {
+            !(from != out && from.is_file() && out.parent().is_some_and(|p| fs::create_dir_all(p).is_ok()) && fs::copy(&from, out).is_ok())
+        });
+        if links.len() == before {
+            bail!("the download has a link to a file that is not in it");
+        }
+    }
+    Ok(())
+}
+
 fn unzip(zip_path: &Path, dest: &Path) -> Result<()> {
     let file = fs::File::open(zip_path)?;
     let mut archive = zip::ZipArchive::new(file).context("the downloaded file is damaged")?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let Some(rel) = entry.enclosed_name() else { continue };
+        // (No engine is published with links in a .zip; one would be written as a text file.)
+        if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
+            bail!("the download has a link ({})", rel.display());
+        }
         let out = dest.join(rel);
         if entry.is_dir() {
             fs::create_dir_all(&out)?;
@@ -604,6 +758,8 @@ fn unzip(zip_path: &Path, dest: &Path) -> Result<()> {
             }
             let mut f = fs::File::create(&out)?;
             io::copy(&mut entry, &mut f)?;
+            drop(f);
+            keep_program_mark(&out, entry.unix_mode());
         }
     }
     Ok(())
@@ -638,7 +794,7 @@ pub(crate) fn probe(exe: &Path) -> Result<Vec<String>> {
         cmd.current_dir(dir);
     }
     for (k, _) in std::env::vars_os() {
-        if crate::server::is_engine_setting(&k.to_string_lossy()) {
+        if !crate::server::engine_may_see(&k.to_string_lossy()) {
             cmd.env_remove(&k);
         }
     }
@@ -732,6 +888,93 @@ mod file_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_builds_match_release_names() {
+        let m = |id: &str, name: &str| Regex::new(linux_asset(id).unwrap()).unwrap().is_match(name);
+        assert!(m("llama-cpu", "llama-b13604-bin-ubuntu-x64.tar.gz") && m("llama-vulkan", "llama-b13604-bin-ubuntu-vulkan-x64.tar.gz"));
+        assert!(!m("llama-cpu", "llama-b13604-bin-ubuntu-arm64.tar.gz") && !m("llama-cpu", "llama-b13604-bin-ubuntu-vulkan-x64.tar.gz"));
+        assert!(!m("llama-cpu", "llama-b13604-bin-ubuntu-26.04-s390x.tar.gz") && !m("llama-vulkan", "llama-b13604-bin-ubuntu-vulkan-arm64.tar.gz"));
+        assert!(m("sd-cpu", "sd-master-96eeca1-bin-Linux-Ubuntu-24.04-x86_64.zip") && m("sd-vulkan", "sd-master-96eeca1-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"));
+        assert!(!m("sd-cpu", "sd-master-96eeca1-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip") && !m("sd-cpu", "sd-master-96eeca1-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip"));
+        assert!(linux_asset("llama-cuda12").is_none() && linux_asset("whisper-cpu").is_none());
+        // A recommendation never names a build that is not published for this system.
+        let nvidia = Hardware { cpu_name: "x".into(), cpu_cores: 8, ram_gb: 32.0, avx2: true, gpus: vec![crate::hardware::Gpu { name: "NVIDIA GeForce RTX".into(), vendor: Vendor::Nvidia, vram_gb: 12.0, integrated: false }] };
+        let r = recommend(&nvidia);
+        assert!(find(&r.build).unwrap().here() && r.fallbacks.iter().all(|f| find(f).unwrap().here()), "{r:?}");
+        assert_eq!(r.build, if cfg!(windows) { "llama-cuda12" } else { "llama-vulkan" });
+    }
+
+    #[test]
+    fn a_linux_engine_is_unpacked_without_links_and_inside_its_folder() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("locruss-untar-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("out")).unwrap();
+        let pack = |name: &str, entries: &[(&str, tar::EntryType, &str)]| {
+            let gz = flate2::write::GzEncoder::new(fs::File::create(dir.join(name)).unwrap(), flate2::Compression::fast());
+            let mut b = tar::Builder::new(gz);
+            for (path, kind, text) in entries {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(*kind);
+                h.set_mode(if path.ends_with("-server") { 0o755 } else { 0o644 });
+                // (Written by hand: the library itself refuses to write a path with "..".)
+                h.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+                if kind.is_file() {
+                    h.set_size(text.len() as u64);
+                    h.set_cksum();
+                    b.append(&h, text.as_bytes()).unwrap();
+                } else {
+                    h.set_size(0);
+                    h.as_old_mut().linkname[..text.len()].copy_from_slice(text.as_bytes());
+                    h.set_cksum();
+                    b.append(&h, std::io::empty()).unwrap();
+                }
+            }
+            b.into_inner().unwrap().finish().unwrap().flush().unwrap();
+            dir.join(name)
+        };
+        use tar::EntryType::{Directory, Fifo, Link, Regular, Symlink};
+        // As llama.cpp publishes it: a folder, programs, and libraries under several names (a link to a link first).
+        let good = pack("good.tar.gz", &[
+            ("llama-b1/", Directory, ""),
+            ("llama-b1/libllama.so", Symlink, "libllama.so.1"),
+            ("llama-b1/libllama.so.1", Symlink, "libllama.so.1.2.0"),
+            ("llama-b1/llama-server", Regular, "program"),
+            ("llama-b1/libllama.so.1.2.0", Regular, "library"),
+            ("llama-b1/sub/", Directory, ""),
+            ("llama-b1/sub/again.so", Link, "llama-b1/libllama.so.1.2.0"),
+        ]);
+        unpack(&good, &dir.join("out")).unwrap();
+        let at = |n: &str| dir.join("out/llama-b1").join(n);
+        for n in ["libllama.so", "libllama.so.1", "libllama.so.1.2.0"] {
+            assert_eq!(fs::read_to_string(at(n)).unwrap(), "library");
+            assert!(!crate::paths::is_link(&at(n)), "{n} must be a file of its own");
+        }
+        assert_eq!(fs::read_to_string(at("sub/again.so")).unwrap(), "library");
+        assert_eq!(files_under(&dir.join("out")).unwrap().len(), 5);
+        if cfg!(unix) {
+            assert!(marked_as_program(&at("llama-server")) && !marked_as_program(&at("libllama.so")));
+        }
+        // What leaves the folder, or leads nowhere, is refused.
+        for (name, entries) in [
+            ("up.tar.gz", vec![("../evil", Regular, "x")]),
+            ("abs.tar.gz", vec![("/tmp/evil", Regular, "x")]),
+            ("link-up.tar.gz", vec![("a/lib.so", Symlink, "../../outside")]),
+            ("link-abs.tar.gz", vec![("a/lib.so", Symlink, "/etc/passwd")]),
+            ("link-nowhere.tar.gz", vec![("a/lib.so", Symlink, "missing.so")]),
+            ("link-self.tar.gz", vec![("a/lib.so", Symlink, "lib.so")]),
+            ("hard-up.tar.gz", vec![("a/lib.so", Link, "../outside")]),
+            ("pipe.tar.gz", vec![("a/pipe", Fifo, "")]),
+        ] {
+            let bad = pack(name, &entries);
+            let into = dir.join(format!("bad-{name}"));
+            fs::create_dir_all(&into).unwrap();
+            assert!(unpack(&bad, &into).is_err(), "{name} must be refused");
+        }
+        assert!(!dir.join("evil").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn image_builds_match_release_names() {

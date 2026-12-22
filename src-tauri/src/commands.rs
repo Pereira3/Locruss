@@ -79,6 +79,10 @@ pub struct Proposal {
     /// The folder above the project: Git does not look for a repository there or higher.
     #[serde(skip)]
     ceiling: String,
+    /// The project folder.
+    #[serde(skip)]
+    #[cfg_attr(windows, allow(dead_code))]
+    root: PathBuf,
 }
 
 /// Programs that run other commands from text: with them a command is no longer what it shows.
@@ -88,6 +92,19 @@ const SHELLS: &[&str] = &[
     "env", "busybox", "dash", "ksh", "csh", "tcsh", "nu", "xonsh", "xargs", "nohup", "winpty", "mintty", "git-bash", "powershell_ise", "wmic", "setx",
     "psexec", "bitsadmin", "certutil",
 ];
+/// The same, for programs only Linux has: they start other commands, or reach other computers.
+const MORE_SHELLS: &[&str] = if cfg!(windows) {
+    &[]
+} else {
+    &[
+        "su", "doas", "pkexec", "chroot", "setsid", "timeout", "nice", "ionice", "stdbuf", "unshare", "nsenter", "systemd-run", "flatpak-spawn", "watch",
+        "script", "nc", "ncat", "netcat", "socat", "rsh", "rlogin", "ash", "mksh", "rbash", "time", "flock", "taskset", "chrt", "prlimit", "setarch",
+        "setpriv", "runuser", "strace", "ltrace", "gdb", "parallel", "run-parts", "systemd-inhibit", "dbus-run-session", "systemctl", "crontab", "batch",
+        "tmux", "screen", "toybox", "ld.so", "bwrap", "fakeroot", "sg", "start-stop-daemon", "firejail", "unbuffer", "expect", "xterm", "gnome-terminal", "konsole", "x-terminal-emulator",
+    ]
+};
+/// The system's name, for messages.
+const SYSTEM: &str = if cfg!(windows) { "Windows" } else { "this system" };
 
 /// Splits a command line into the program and its arguments, the way a simple shell would, and
 /// refuses anything only a shell could do.
@@ -166,10 +183,11 @@ fn show(arg: &str) -> String {
 /// The program's file for a bare name, from the folders of the PC's PATH. Folders that are not
 /// full paths, and folders inside the project, are skipped: under a bare name only programs
 /// installed on the PC run.
+#[cfg(windows)]
 fn find_on_path(name: &str, root: &Path) -> Option<PathBuf> {
     // Programs first, then the scripts package tools install (npm.cmd and the like). A name like
     // "python3.12" has no extension of a program yet.
-    let exts: &[&str] = if startable(Path::new(name)) { &[""] } else { &[".exe", ".com", ".cmd", ".bat"] };
+    let exts = program_exts(name);
     for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
         if !dir.is_absolute() {
             continue;
@@ -195,6 +213,7 @@ fn find_on_path(name: &str, root: &Path) -> Option<PathBuf> {
 }
 
 /// Whether Windows can start the file as a program.
+#[cfg(windows)]
 fn startable(path: &Path) -> bool {
     matches!(path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref(), Some("exe" | "cmd" | "bat" | "com"))
 }
@@ -210,6 +229,50 @@ fn holds_login(name: &str, value: &str) -> bool {
         let address = value[at + 3..].split(|c: char| c == '?' || c.is_whitespace()).next().unwrap_or("");
         address.rfind('@').is_some_and(|end| end > 0)
     })
+}
+
+/// On Linux: the program under the name it was asked for (many programs are one file under
+/// several names, and do what their name says), from the PATH's folders outside the project.
+#[cfg(not(windows))]
+fn find_on_path(name: &str, root: &Path) -> Option<PathBuf> {
+    find_in(&std::env::var_os("PATH")?, name, root)
+}
+
+#[cfg(not(windows))]
+fn find_in(path: &std::ffi::OsStr, name: &str, root: &Path) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let Ok(real) = std::fs::canonicalize(&dir) else { continue };
+        if real.starts_with(root) {
+            continue;
+        }
+        let named = real.join(name);
+        // What the name leads to must be a program outside the project too.
+        if std::fs::canonicalize(&named).is_ok_and(|file| !file.starts_with(root) && startable(&file)) {
+            return Some(named);
+        }
+    }
+    None
+}
+
+/// Whether the system can start the file as a program: a file marked as one.
+#[cfg(not(windows))]
+fn startable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// The endings tried after a program's name.
+fn program_exts(name: &str) -> &'static [&'static str] {
+    // Programs first, then the scripts package tools install (npm.cmd and the like). A name like
+    // "python3.12" has no extension of a program yet.
+    if cfg!(windows) && !matches!(Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref(), Some("exe" | "cmd" | "bat" | "com")) {
+        &[".exe", ".com", ".cmd", ".bat"]
+    } else {
+        &[""]
+    }
 }
 
 fn stem(path: &Path) -> String {
@@ -229,8 +292,7 @@ pub fn propose(root: &Path, command: &str, folder: &str) -> Result<Proposal> {
         // A program of the project itself, by its path.
         let rel = first.trim_start_matches("./").trim_start_matches(".\\");
         let mut found = None;
-        let exts: &[&str] = if startable(Path::new(rel)) { &[""] } else { &[".exe", ".com", ".cmd", ".bat"] };
-        for ext in exts {
+        for ext in program_exts(rel) {
             if let Ok(p) = crate::project::resolve(root, &format!("{rel}{ext}")) {
                 if p.is_file() {
                     found = Some(p);
@@ -239,7 +301,7 @@ pub fn propose(root: &Path, command: &str, folder: &str) -> Result<Proposal> {
             }
         }
         let Some(p) = found else {
-            bail!("there is no program '{first}' in the project that Windows can start. A script is run with its interpreter (e.g. 'python {first}'), and programs installed on the PC by their name alone (e.g. 'git'), not by a path")
+            bail!("there is no program '{first}' in the project that {SYSTEM} can start. A script is run with its interpreter (e.g. 'python {first}'), and programs installed on the PC by their name alone (e.g. 'git'), not by a path")
         };
         notes.push("This program is a file of the project itself, not one installed on the PC.".to_string());
         p
@@ -253,17 +315,29 @@ pub fn propose(root: &Path, command: &str, folder: &str) -> Result<Proposal> {
         }
     };
     if !startable(&exe) {
-        bail!("'{first}' is not a program Windows can start");
+        bail!("'{first}' is not a program {SYSTEM} can start");
     }
-    // (And the programs that open a Linux system installed on the PC: "ubuntu run …".)
-    if SHELLS.contains(&stem(&exe).as_str()) || ["ubuntu", "debian", "kali", "opensuse", "sles", "fedora", "alpine", "archlinux"].iter().any(|d| stem(&exe).starts_with(d)) {
+    // (And the programs that open a Linux system installed on the PC: "ubuntu run …".) What the
+    // name leads to counts too: "sh" is another shell under that name on many systems.
+    let is_shell = |p: &Path| {
+        let full = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if cfg!(windows) {
+            let name = stem(p);
+            return SHELLS.contains(&name.as_str()) || ["ubuntu", "debian", "kali", "opensuse", "sles", "fedora", "alpine", "archlinux"].iter().any(|d| name.starts_with(d));
+        }
+        // By its whole name ("start.sh" is not "start"), also under a version ("zsh-5.9", "bash5"),
+        // and the system's own program loader, which starts any program it is given.
+        let unversioned = full.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+        [full.as_str(), unversioned].iter().any(|n| SHELLS.contains(n) || MORE_SHELLS.contains(n)) || full.starts_with("ld-linux") || full.starts_with("ld-musl")
+    };
+    if is_shell(&exe) || std::fs::canonicalize(&exe).is_ok_and(|real| is_shell(&real)) {
         bail!("'{}' is not run from here: it would start other commands or reach other computers. Run the program you need directly", stem(&exe));
     }
     // Code given on the command line runs whatever it says: the user is told to read it.
     let name = stem(&exe);
     // (python3.12 and python are the same program here.)
     let family = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    let interpreter = ["python", "pythonw", "py", "pypy", "node", "deno", "bun", "ruby", "perl", "php", "lua", "rscript", "tclsh", "julia"].contains(&family);
+    let interpreter = ["python", "pythonw", "py", "pypy", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "lua", "rscript", "tclsh", "julia"].contains(&family);
     let carries_code = |a: &String| {
         // "-c", "-e" and short groups that end in them ("-Bc"), or with the code attached.
         let short = a.strip_prefix('-').filter(|rest| !rest.starts_with('-'));
@@ -274,7 +348,7 @@ pub fn propose(root: &Path, command: &str, folder: &str) -> Result<Proposal> {
             || (a == "-p" && matches!(family, "node" | "bun" | "deno"))
     };
     // (For awk and sed the program is an ordinary argument.)
-    if (interpreter && args.iter().any(carries_code)) || matches!(family, "awk" | "gawk" | "sed") {
+    if (interpreter && args.iter().any(carries_code)) || matches!(family, "awk" | "gawk" | "mawk" | "nawk" | "sed") {
         notes.push("The command may carry its own code: read all of it before running.".to_string());
     }
     if matches!(family, "npx" | "pnpx" | "bunx")
@@ -321,7 +395,7 @@ pub fn propose(root: &Path, command: &str, folder: &str) -> Result<Proposal> {
     let folder = crate::project::relative(root, &cwd);
     // Git looks no higher than the project folder for a repository.
     let ceiling = root.parent().map(|p| crate::project::shown(p)).unwrap_or_default();
-    Ok(Proposal { command, program: crate::project::shown(&exe), folder, notes, exe: ordinary(&exe), args, cwd: ordinary(&cwd), ceiling })
+    Ok(Proposal { command, program: crate::project::shown(&exe), folder, notes, exe: ordinary(&exe), args, cwd: ordinary(&cwd), ceiling, root: root.to_path_buf() })
 }
 
 /// How a command ended.
@@ -361,7 +435,8 @@ fn environment(internet: bool) -> Vec<(String, String)> {
         .filter(|(k, v)| !is_secret_var(k) && !holds_login(k, v) && !k.starts_with("WEBVIEW2_") && !k.starts_with("LOCRUSS_") && !k.starts_with("TAURI_"))
         .collect();
     let mut set = |k: &str, v: &str| {
-        env.retain(|(name, _)| !name.eq_ignore_ascii_case(k));
+        // (Windows does not tell upper from lower case in these names; Linux does.)
+        env.retain(|(name, _)| if cfg!(windows) { !name.eq_ignore_ascii_case(k) } else { name != k });
         env.push((k.to_string(), v.to_string()));
     };
     // Nothing may wait for an answer nobody can give.
@@ -384,11 +459,18 @@ fn environment(internet: bool) -> Vec<(String, String)> {
     }
     if !internet {
         // An address nothing answers on: tools that honour proxy settings reach nothing.
-        // (Windows does not tell upper from lower case in these names: one of each is enough.)
+        // (Windows does not tell upper from lower case in these names: one of each is enough.
+        // On Linux some tools read only the lower-case ones.)
         for k in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
             set(k, "http://127.0.0.1:9");
+            if !cfg!(windows) {
+                set(&k.to_lowercase(), "http://127.0.0.1:9");
+            }
         }
         set("NO_PROXY", "localhost,127.0.0.1,::1");
+        if !cfg!(windows) {
+            set("no_proxy", "localhost,127.0.0.1,::1");
+        }
         for (k, v) in [("PIP_NO_INDEX", "1"), ("PIP_DISABLE_PIP_VERSION_CHECK", "1"), ("npm_config_offline", "true"), ("CARGO_NET_OFFLINE", "true"), ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"), ("GIT_ALLOW_PROTOCOL", "file"), ("GOPROXY", "off"), ("UV_OFFLINE", "1"), ("HF_HUB_OFFLINE", "1")] {
             set(k, v);
         }
@@ -433,10 +515,13 @@ fn plain(text: &str) -> String {
 }
 
 /// A Windows job that ends every program in it when it is closed, with a memory limit.
+#[cfg(windows)]
 struct Job(windows::Win32::Foundation::HANDLE);
 // The handle is only used to end the job.
+#[cfg(windows)]
 unsafe impl Send for Job {}
 
+#[cfg(windows)]
 impl Job {
     fn new(memory: usize) -> Result<Job> {
         use windows::core::PCWSTR;
@@ -467,6 +552,7 @@ impl Job {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Job {
     fn drop(&mut self) {
         self.end();
@@ -477,6 +563,7 @@ impl Drop for Job {
 }
 
 /// Lets a program that was started paused begin to run.
+#[cfg(windows)]
 fn resume(pid: u32) -> Result<()> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
@@ -506,27 +593,88 @@ fn resume(pid: u32) -> Result<()> {
     }
 }
 
-/// Runs a prepared command and waits for it (up to the time limit, or until `cancel`).
-/// `memory` is the most memory the command and what it starts may use together, in bytes.
-pub fn run(proposal: &Proposal, internet: bool, memory: usize, cancel: &AtomicBool) -> Result<Outcome> {
-    use std::io::Read;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    // Started paused: it runs nothing, and starts nothing, before it is under the limits.
-    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+/// The groups of the commands running now (Linux), ended when Locruss closes.
+#[cfg(not(windows))]
+static GROUPS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
-    let job = Job::new(memory)?;
-    let mut child = Command::new(&proposal.exe)
-        .args(&proposal.args)
+/// Ends every command that is still running, with what it started. Called when Locruss closes.
+/// (If Locruss crashes instead, the system ends the command itself, but not what it started.)
+#[cfg(not(windows))]
+pub fn end_all() {
+    if let Ok(mut groups) = GROUPS.lock() {
+        for group in groups.drain(..) {
+            unsafe {
+                libc::kill(-group, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// On Linux: the group of programs a command starts, all ended together. (Their memory is not
+/// limited yet, and a program that leaves the group on purpose is not ended with it.)
+#[cfg(not(windows))]
+struct Job {
+    group: i32,
+    ended: AtomicBool,
+}
+
+#[cfg(not(windows))]
+impl Job {
+    fn end(&self) {
+        // Once only: afterwards the group's number may come to belong to other programs.
+        // (Still in the list: Locruss closing has not ended it already.)
+        let listed = GROUPS.lock().is_ok_and(|mut g| g.iter().position(|x| *x == self.group).map(|i| g.swap_remove(i)).is_some());
+        if !self.ended.swap(true, Ordering::SeqCst) && listed {
+            unsafe {
+                libc::kill(-self.group, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+fn command(proposal: &Proposal, internet: bool) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(&proposal.exe);
+    cmd.args(&proposal.args)
         .current_dir(&proposal.cwd)
         .env_clear()
         .envs(environment(internet))
         .env("GIT_CEILING_DIRECTORIES", &proposal.ceiling)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // On Linux the programs it starts in turn are found the same way: never from a folder of
+    // the project, or from one that depends on where it runs.
+    #[cfg(not(windows))]
+    if let Some(path) = std::env::var_os("PATH") {
+        let kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute() && std::fs::canonicalize(d).is_ok_and(|real| !real.starts_with(&proposal.root))).collect();
+        // (An empty PATH would mean "the folder it runs in".)
+        match std::env::join_paths(&kept) {
+            Ok(joined) if !kept.is_empty() => cmd.env("PATH", joined),
+            _ => cmd.env("PATH", "/usr/bin:/bin"),
+        };
+    }
+    cmd
+}
+
+/// Starts a prepared command under its limits.
+#[cfg(windows)]
+fn start(proposal: &Proposal, internet: bool, memory: usize) -> Result<(std::process::Child, Job)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    // Started paused: it runs nothing, and starts nothing, before it is under the limits.
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
+    let job = Job::new(memory)?;
+    let mut child = command(proposal, internet)
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED)
         .spawn()
         .map_err(|e| anyhow::anyhow!("the command could not be started: {e}"))?;
@@ -536,6 +684,42 @@ pub fn run(proposal: &Proposal, internet: bool, memory: usize, cancel: &AtomicBo
         let _ = child.wait();
         bail!("the command could not be put under Locruss's limits, so it was not run: {e}");
     }
+    Ok((child, job))
+}
+
+/// Starts a prepared command in a group of its own, so that it and what it starts end together.
+#[cfg(not(windows))]
+fn start(proposal: &Proposal, internet: bool, _memory: usize) -> Result<(std::process::Child, Job)> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = command(proposal, internet);
+    unsafe {
+        cmd.pre_exec(|| {
+            // A session of its own: a group that can be ended together, and no terminal to ask
+            // questions on.
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Ended by the system if Locruss itself ends while it runs. (This thread waits for it.)
+            #[cfg(target_os = "linux")]
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().map_err(|e| anyhow::anyhow!("the command could not be started: {e}"))?;
+    let group = child.id() as i32;
+    if let Ok(mut groups) = GROUPS.lock() {
+        groups.push(group);
+    }
+    let job = Job { group, ended: AtomicBool::new(false) };
+    Ok((child, job))
+}
+
+/// Runs a prepared command and waits for it (up to the time limit, or until `cancel`).
+/// `memory` is the most memory the command and what it starts may use together, in bytes
+/// (on Windows).
+pub fn run(proposal: &Proposal, internet: bool, memory: usize, cancel: &AtomicBool) -> Result<Outcome> {
+    use std::io::Read;
+    let (mut child, job) = start(proposal, internet, memory)?;
     let started = Instant::now();
     // Both outputs into one text, in the order they arrive; only the end is kept.
     let kept = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
@@ -642,6 +826,7 @@ mod tests {
         assert!(split(&"x".repeat(700)).is_err());
     }
 
+    #[cfg(windows)]
     fn project() -> (PathBuf, PathBuf) {
         let tmp = std::env::temp_dir().join(format!("locruss-commands-test-{}", crate::attach::new_id().unwrap()));
         let root = tmp.join("proj");
@@ -654,6 +839,7 @@ mod tests {
         (std::fs::canonicalize(&root).unwrap(), tmp)
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_programs_of_the_pc_run_under_a_bare_name() {
         let (root, tmp) = project();
@@ -673,6 +859,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    #[cfg(windows)]
     #[test]
     fn shells_are_refused_and_the_folder_stays_in_the_project() {
         let (root, tmp) = project();
@@ -687,6 +874,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_command_runs_with_its_output_exit_code_and_limits() {
         let (root, tmp) = project();
@@ -712,6 +900,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    #[cfg(unix)]
+    fn project() -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("locruss-commands-test-{}", crate::attach::new_id().unwrap()));
+        let root = tmp.join("proj");
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let script = |name: &str, text: &str| {
+            std::fs::write(root.join(name), text).unwrap();
+            std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script("tools/hello.sh", "#!/bin/sh\necho hello from the project\n");
+        // Starts another program in the background, says which, and waits.
+        script("tools/wait.sh", "#!/bin/sh\nsleep 30 &\necho $! > started.txt\nsleep 30\n");
+        std::fs::write(root.join("notes.txt"), "x\n").unwrap();
+        (std::fs::canonicalize(&root).unwrap(), tmp)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_linux_programs_run_under_their_name_and_shells_are_refused() {
+        let (root, tmp) = project();
+        let p = propose(&root, "ls -la", "").unwrap();
+        assert!(p.exe.ends_with("ls") && p.exe.is_absolute() && !p.exe.starts_with(&root) && p.notes.is_empty(), "{}", p.program);
+        assert!(propose(&root, "no-such-program-xyz --version", "").unwrap_err().to_string().contains("not installed"));
+        // A program of the project by its path, said on the card; a file that is not marked as a program is none.
+        let p = propose(&root, "tools/hello.sh", "").unwrap();
+        assert!(p.exe.starts_with(&root) && p.notes[0].contains("project itself"));
+        assert!(propose(&root, "./tools/hello.sh", "").is_ok());
+        for bad in ["../outside.sh", "/bin/ls", "tools/missing.sh", "notes.txt", "./notes.txt", ".git/hooks/x"] {
+            assert!(propose(&root, bad, "").is_err(), "{bad} must be refused");
+        }
+        // Shells, also under another name ("sh" leads to another shell on many systems), and what starts other commands.
+        for shell in ["sh -c ls", "env ls", "xargs ls", "timeout 5 ls", "nohup ls", "setsid ls"] {
+            // (Part of every Linux system: it must be found, and refused for what it is.)
+            let e = propose(&root, shell, "").unwrap_err().to_string();
+            assert!(e.contains("not run from here"), "{shell}: {e}");
+        }
+        // A program of the project is judged by its whole name: "start.sh" is not "start".
+        std::fs::copy(root.join("tools/hello.sh"), root.join("tools/start.sh")).unwrap();
+        assert!(propose(&root, "tools/start.sh", "").is_ok());
+        for shell in ["bash script", "sudo ls", "ssh host", "zsh-5.9 -c ls", "tmux new", "strace ls", "ld.so /bin/ls"] {
+            let e = propose(&root, shell, "").unwrap_err().to_string();
+            assert!(e.contains("not run from here") || e.contains("not installed"), "{shell}: {e}");
+        }
+        // Under a bare name only programs outside the project run: not from a folder of the
+        // project that is on the PATH, and not through a name elsewhere that leads into it.
+        let outside = tmp.join("bin");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(root.join("tools/hello.sh"), outside.join("leads-in")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", outside.join("harmless")).unwrap();
+        let path = std::env::join_paths([root.join("tools"), PathBuf::from("relative"), outside.clone(), PathBuf::from("/bin")]).unwrap();
+        assert!(find_in(&path, "hello.sh", &root).is_none() && find_in(&path, "leads-in", &root).is_none());
+        assert_eq!(find_in(&path, "ls", &root), Some(std::fs::canonicalize("/bin").unwrap().join("ls")));
+        // A shell under a harmless name is found (and then refused for what it leads to).
+        let named = find_in(&path, "harmless", &root).unwrap();
+        assert!(std::fs::canonicalize(&named).is_ok_and(|real| ["sh", "dash", "bash", "busybox"].contains(&stem(&real).as_str())));
+        assert_eq!(propose(&root, "ls", "tools").unwrap().folder, "tools");
+        for folder in ["..", "/etc", ".git", "tools/missing", "notes.txt"] {
+            assert!(propose(&root, "ls", folder).is_err(), "{folder} must be refused");
+        }
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_linux_a_command_runs_and_stop_ends_everything_it_started() {
+        let (root, tmp) = project();
+        let cancel = AtomicBool::new(false);
+        let out = run(&propose(&root, "tools/hello.sh", "").unwrap(), false, 0, &cancel).unwrap();
+        assert_eq!(out.code, Some(0));
+        assert!(out.output.contains("hello from the project") && !out.timed_out && !out.stopped, "{out:?}");
+        // The exit code of a program that fails, and where it ran.
+        let out = run(&propose(&root, "ls no-such-file-xyz", "tools").unwrap(), false, 0, &cancel).unwrap();
+        assert!(out.code.is_some_and(|c| c != 0) && out.output.contains("no-such-file-xyz"), "{out:?}");
+        // Stop ends it at once, and the program it had started in the background with it.
+        let p = propose(&root, "tools/wait.sh", "").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let out = run(&p, false, 0, &stop).unwrap();
+        assert!(out.stopped && out.code.is_none() && out.seconds < 10.0, "{out:?}");
+        let background: i32 = std::fs::read_to_string(root.join("started.txt")).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        // (Gone, or ended and not yet cleared away by the system.)
+        let state = std::fs::read_to_string(format!("/proc/{background}/stat")).unwrap_or_default();
+        assert!(state.is_empty() || state.contains(") Z "), "the background program still runs: {state}");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
     #[test]
     fn the_environment_keeps_no_secrets_and_asks_tools_to_stay_offline() {
         std::env::set_var("LOCRUSS_TEST_API_TOKEN", "s3cret");
@@ -720,6 +1001,10 @@ mod tests {
         let get = |env: &[(String, String)], k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert!(!offline.iter().any(|(_, v)| v == "s3cret"));
         assert_eq!(get(&offline, "HTTPS_PROXY").as_deref(), Some("http://127.0.0.1:9"));
+        if !cfg!(windows) {
+            assert_eq!(get(&offline, "https_proxy").as_deref(), Some("http://127.0.0.1:9"));
+            assert_eq!(get(&offline, "no_proxy").as_deref(), get(&offline, "NO_PROXY").as_deref());
+        }
         assert_eq!(get(&offline, "PIP_NO_INDEX").as_deref(), Some("1"));
         assert_eq!(get(&offline, "GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
         assert!(offline.iter().any(|(k, _)| k.eq_ignore_ascii_case("PATH")));
@@ -729,6 +1014,7 @@ mod tests {
         assert!(is_secret_var("GITHUB_TOKEN") && is_secret_var("aws_secret_access_key") && !is_secret_var("PATH") && !is_secret_var("USERPROFILE"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn what_the_card_shows_is_what_runs() {
         let (root, tmp) = project();

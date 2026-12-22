@@ -66,7 +66,9 @@ impl Paths {
         // - a folder created by someone else (e.g. a pre-planted D:\LocrussData) is never used;
         // - on every start the folder is locked to this user (plus SYSTEM and Administrators),
         //   replacing its whole access list.
-        let outside = !inside_user_profile(&self.root);
+        // On Linux a home folder is often open to the PC's other accounts, so the same is done
+        // wherever the folder is.
+        let outside = cfg!(unix) || !inside_user_profile(&self.root);
         if outside && self.root.exists() {
             require_owned_by_me(&self.root)?;
         }
@@ -111,7 +113,22 @@ pub fn require_owned_by_me(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+/// On Linux: this user, or the system's administrator account.
+#[cfg(unix)]
+pub fn require_owned_by_me(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let owner = fs::symlink_metadata(path)?.uid();
+    if owner != unsafe { libc::geteuid() } && owner != 0 {
+        bail!(
+            "{} was created by another account of this PC, so Locruss won't use it (it could contain files \
+             planted by that account). Choose another folder.",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn require_owned_by_me(_path: &Path) -> Result<()> {
     Ok(())
 }
@@ -296,7 +313,14 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
+/// On Linux: only this user can open the folder, whatever is inside it.
+#[cfg(unix)]
+fn restrict_to_current_user(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).with_context(|| format!("Locruss cannot make {} private to you (the folder is not yours, or its disk does not keep permissions). Choose another folder", dir.display()))
+}
+
+#[cfg(not(any(windows, unix)))]
 fn restrict_to_current_user(_dir: &Path) -> Result<()> {
     Ok(())
 }
@@ -315,9 +339,52 @@ pub(crate) fn is_network_path(p: &Path) -> bool {
     unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(wide.as_ptr())) == 4 }
 }
 
+/// On Linux: whether the folder is on a disk of another computer, from the system's list of
+/// mounted disks.
 #[cfg(not(windows))]
-pub(crate) fn is_network_path(_p: &Path) -> bool {
-    false
+pub(crate) fn is_network_path(p: &Path) -> bool {
+    fs::read("/proc/self/mounts").is_ok_and(|mounts| on_network_mount(&String::from_utf8_lossy(&mounts), &fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())))
+}
+
+/// Whether `path` lies on a network disk according to a list of mounts ("device folder kind …").
+#[cfg(any(not(windows), test))]
+fn on_network_mount(mounts: &str, path: &Path) -> bool {
+    // The mount that holds the path is the one with the longest folder that contains it.
+    let mut best: Option<(usize, &str)> = None;
+    for line in mounts.lines() {
+        let mut f = line.split_whitespace();
+        let (Some(_), Some(folder), Some(kind)) = (f.next(), f.next(), f.next()) else { continue };
+        let folder = unescape_mount(folder);
+        if path.starts_with(&folder) && best.is_none_or(|(len, _)| folder.len() >= len) {
+            best = Some((folder.len(), kind));
+        }
+    }
+    best.is_some_and(|(_, kind)| {
+        matches!(kind, "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "ncpfs" | "afs" | "ceph" | "glusterfs" | "lustre" | "davfs" | "ocfs2" | "gfs2" | "beegfs")
+            || ["fuse.sshfs", "fuse.rclone", "fuse.davfs", "fuse.gvfsd", "fuse.s3fs", "fuse.glusterfs", "fuse.kio-fuse", "fuse.curlftpfs", "fuse.gcsfuse"].iter().any(|k| kind.starts_with(k))
+    })
+}
+
+/// A folder's name as the list of mounts writes it: a space, tab, new line or backslash is
+/// written as a backslash and three digits ("\\040" for a space).
+#[cfg(any(not(windows), test))]
+fn unescape_mount(text: &str) -> String {
+    let b = text.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let code = (b[i] == b'\\').then(|| text.get(i + 1..i + 4)).flatten().filter(|d| d.bytes().all(|c| (b'0'..=b'7').contains(&c))).and_then(|d| u8::from_str_radix(d, 8).ok());
+        match code {
+            Some(c) => {
+                out.push(c);
+                i += 4;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 pub fn is_data_folder(root: &Path) -> bool {
@@ -403,9 +470,9 @@ pub fn check_root(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Lowercased, since Windows paths are case-insensitive.
+/// Lowercased on Windows, whose paths are case-insensitive.
 fn normalize(p: &Path) -> PathBuf {
-    PathBuf::from(p.to_string_lossy().to_lowercase())
+    if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() }
 }
 
 /// The saved data folder, if the user already chose one.
@@ -565,6 +632,14 @@ pub fn is_link(p: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn linux_network_disks_are_recognised() {
+        let mounts = "/dev/sda2 / ext4 rw 0 0\nserver:/export /home/me/shared nfs4 rw 0 0\n//nas/tab /mnt/a\\011b cifs rw 0 0\n//nas/docs /mnt/My\\040Docs cifs rw 0 0\n/dev/sdb1 /home/me/shared/local ext4 rw 0 0\nme@host: /home/me/remote fuse.sshfs rw 0 0\n";
+        let on = |p: &str| super::on_network_mount(mounts, std::path::Path::new(p));
+        assert!(on("/home/me/shared/project") && on("/mnt/My Docs/a") && on("/home/me/remote/x") && on("/mnt/a\tb/x"));
+        assert!(!on("/home/me/code") && !on("/home/me/shared/local/x") && !on("/home/me/sharedness"));
+    }
+
     use super::*;
 
     #[test]

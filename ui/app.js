@@ -471,7 +471,7 @@ function renderSetup() {
   // Known once the engine has been started since Locruss was opened.
   const chatBoxed = ov.chatSandbox == null ? "" : ov.chatSandbox === "on"
     ? `<div class="muted small">🔒 The engine was last started blocked from the network by Windows.</div>`
-    : `<div class="muted small">The engine was started without Windows' network block on this PC (${esc(ov.chatSandbox)}). It still only listens on this PC, behind a key.${ov.settings.runWithoutSandbox ? ` <button class="btn small" data-sandbox-ask="1" title="Locruss asks again before it next runs an engine without the sandbox.">Ask me again</button>` : ""}</div>`;
+    : `<div class="muted small">The engine was started without ${ov.os === "windows" ? "Windows' network block" : "a sandbox"} on this PC (${esc(ov.chatSandbox)}). It still only listens on this PC, behind a key.${ov.settings.runWithoutSandbox ? ` <button class="btn small" data-sandbox-ask="1" title="Locruss asks again before it next runs an engine without the sandbox.">Ask me again</button>` : ""}</div>`;
   $("#engines").innerHTML = engineItems(ov.engines, rec, ov.settings.engine, "text") + chatBoxed;
   renderImageSetup();
   renderSpeechSetup();
@@ -543,7 +543,7 @@ function renderImageSetup() {
   // Known once an image has been made since Locruss was opened.
   const boxed = ov.imageSandbox == null ? "" : ov.imageSandbox === "on"
     ? `<div class="muted small">🔒 The last image was made with the image engine blocked from the network by Windows.</div>`
-    : `<div class="muted small">The image engine ran without Windows' network block on this PC (${esc(ov.imageSandbox)}). It still opens no connection: Locruss never gives it the options for that.${ov.settings.runWithoutSandbox ? ` <button class="btn small" data-sandbox-ask="1" title="Locruss asks again before it next runs an engine without the sandbox.">Ask me again</button>` : ""}</div>`;
+    : `<div class="muted small">The image engine ran without ${ov.os === "windows" ? "Windows' network block" : "a sandbox"} on this PC (${esc(ov.imageSandbox)}). It still opens no connection: Locruss never gives it the options for that.${ov.settings.runWithoutSandbox ? ` <button class="btn small" data-sandbox-ask="1" title="Locruss asks again before it next runs an engine without the sandbox.">Ask me again</button>` : ""}</div>`;
   $("#image-engines").innerHTML = engineItems(ov.imageEngines, rec, ov.settings.imageEngine, "image") + boxed;
   const smallest = Math.min(...ov.imageModels.map((m) => m.needGb));
   $("#image-memory-note").innerHTML = ov.recommendedImage || !["all", "image"].includes(ui.modelFilter) ? "" : `<div class="rec warn"><div class="text"><b>This PC may not have enough memory to create images.</b>
@@ -938,6 +938,11 @@ async function renderSettings() {
   await renderContextOptions();
   $("#pref-auto").checked = ov.settings.autoStart;
   $("#pref-updates").checked = ov.settings.checkUpdates;
+  if (ov.os !== "windows") {
+    // No installer of Locruss's own there: the program is removed the way it was installed.
+    $("#uninstall-note").textContent = "Deletes everything Locruss stored on this PC (chats, models, AI engines, settings and logs). The program itself is then removed the way it was installed. This cannot be undone. To keep some chats, export them first (⤓ in the chat list).";
+    $("#uninstall-all").textContent = "Delete all data…";
+  }
   if (ov.settings.theme && ov.settings.theme !== document.documentElement.dataset.theme) applyTheme(ov.settings.theme);
   $("#app-version").textContent = b.version;
   $("#search-provider").value = ov.settings.searchProvider;
@@ -1070,7 +1075,7 @@ $("#uninstall-all").onclick = async () => {
     if (r.uninstallerStarted) {
       toast("All Locruss data was deleted. Windows' uninstaller is opening; Locruss will close." + kept);
     } else {
-      toast("All Locruss data was deleted." + kept + " This copy wasn't installed with the installer, so there is nothing to uninstall.");
+      toast("All Locruss data was deleted." + kept + (ui.overview?.os === "windows" ? " This copy wasn't installed with the installer, so there is nothing to uninstall." : " Remove the program itself the way you installed it."));
       setTimeout(() => location.reload(), 2500);
     }
   } catch (e) {
@@ -1422,6 +1427,11 @@ const SPEECH_LANGUAGES = [["auto", "Work it out (any language)"], ["en", "Englis
 /// Setup → Speech engine: one download makes the microphone button work.
 function renderSpeechSetup() {
   const sp = ui.overview.speech, box = $("#speech-setup");
+  // Dictation exists on Windows only so far: elsewhere the button and its setup are not shown.
+  const here = ui.overview.os === "windows";
+  $("#mic").classList.toggle("hidden", !here);
+  box.closest(".engine-group").classList.toggle("hidden", !here);
+  if (!here) return;
   const engineTask = "engine:whisper-cpu";
   // Filled by "Check for engine updates" (above), which covers the speech engine too.
   const speechUp = sp.engine ? ui.engineUpdates?.["whisper-cpu"] : null;

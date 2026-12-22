@@ -11,7 +11,7 @@ What is still to do, **most important first**. Finished work, and the decisions 
 | 2 | Security follow-ups (residual risks) | Open |
 | 3 | Release follow-ups | Open |
 | 4 | **Coding coworker**: agent mode for a project folder (phase 5) | Steps 1 to 3 built (2 and 3 not yet released) |
-| 5 | Other platforms: **Linux first**, then macOS and phones (Android first) | Linux: next (needs a way to build and try it, see section 5) |
+| 5 | Other platforms: **Linux first**, then macOS and phones (Android first) | Linux: a first version runs (tried in Ubuntu under WSL only; no sandbox yet, see section 5) |
 | 6 | MCP tools: local files, other apps (phase 4b) | Lowest priority |
 
 See also **Known limitations** at the end.
@@ -128,8 +128,9 @@ See also **Known limitations** at the end.
 
 ## 5. Other platforms — Linux next
 
-Locruss is Windows-only today. Tauri (the app framework) supports Linux, macOS, Android and iOS, so the interface
-and most of the Rust code carry over; the work is in the Windows-specific parts:
+Locruss is released for Windows only; a first Linux version runs (below). Tauri (the app framework) supports
+Linux, macOS, Android and iOS, so the interface and most of the Rust code carry over; the work is in the
+Windows-specific parts:
 
 | Windows part | What it does | Needs a replacement on other systems |
 |---|---|---|
@@ -139,23 +140,39 @@ and most of the Rust code carry over; the work is in the Windows-specific parts:
 | ACLs (`paths.rs`) | Locks a data folder outside the profile to the user | `chmod 700` and ownership checks |
 | NSIS installer + updater | Installs and updates | Linux: AppImage / .deb; macOS: .dmg |
 
-### Linux
-- llama.cpp and stable-diffusion.cpp publish Linux builds (CPU, Vulkan, CUDA), so engines can still be downloaded
-  and run like on Windows.
-- Packaging as AppImage (updates through the Tauri updater) and/or .deb.
-- **Where the code stands (looked at 2026-12-22).** Eleven source files have Windows-only code. Some already
-  switch by system (`server.rs`, `paths.rs`, `attach.rs`, `images.rs`); these do not and need a Linux side:
-  - `sandbox.rs` (the AppContainer sandbox) and `commands.rs` (running a command under a Windows job).
-  - `engine.rs`: every engine download is a Windows build (`…-bin-win-…-x64.zip`); Linux needs its own list,
-    `.tar.gz` unpacking and file names without `.exe`.
-  - `hardware.rs` (graphics cards through DXGI), `rebrand.rs` (the carry-over from Lychnos, Windows only by
-    nature), the installer and the release workflow (Windows runner, NSIS).
-- **Order planned:** (1) the app builds and starts on Linux with engines running unsandboxed behind the same
-  "without sandbox" question as on Windows; (2) Linux engine downloads; (3) graphics card detection; (4) a Linux
-  sandbox (Landlock or bubblewrap) for the engines and the file reader; (5) packaging and updates.
-- **Not started: nothing for Linux can be built or run on the development PC yet.** It has no Linux system
-  (WSL is present without a distribution), and Linux code that was never compiled or run would add problems
-  rather than remove them. Pending decision: how Linux builds are made and tried.
+### Linux — a first version runs (2026-12-22)
+Built and tried in **Ubuntu 24.04 under WSL** on the development PC, as an ordinary user. It has not run on a
+Linux PC of its own: nothing here says how it behaves with a graphics card, on a real desktop or on another
+Linux system.
+
+- **What works there:** the app builds and starts; the first-run screen and the data folder (private to the user,
+  `~/.local/share/LocrussData`); hardware shown; the chat engine (llama.cpp, CPU and Vulkan builds) and the image
+  engine (stable-diffusion.cpp, CPU and Vulkan builds) offered from their Linux downloads, verified and unpacked;
+  model downloads; starting the engine and chatting; commands in a coding chat (ended with everything they
+  started, on Stop, at the time limit and when Locruss closes).
+- **No sandbox on Linux yet.** On Windows the engines and the file reader run in a sandbox; on Linux there is
+  none, so:
+  - An engine runs with the user's own rights, after a question that says so (asked once; Setup takes the answer
+    back). It gets a reduced environment (no keys or tokens other programs keep there), listens only on this PC
+    behind a key, and the system ends it when Locruss ends, however Locruss ends.
+  - **PDF, Office and image files can't be attached**, **dictation is not there** (whisper.cpp publishes no Linux
+    program either) and **a model that comes in several files can't be added**: Locruss only does these inside a
+    sandbox. Text files can be attached.
+- **Other limits of this first version:**
+  - No NVIDIA (CUDA), AMD (ROCm) or Intel (SYCL, OpenVINO) engine builds: an NVIDIA or AMD card is used through
+    the Vulkan build.
+  - A graphics card's memory is only known for AMD cards (from the driver) and NVIDIA cards (from `nvidia-smi`);
+    otherwise models are sized by the PC's memory.
+  - A command's memory, and the image engine's when it runs without a sandbox, are not capped. A program that a
+    command starts and that leaves the command's group on purpose is not ended with it; if Locruss crashes (not:
+    closes), the command is ended but not what it had started.
+  - Locruss does not update itself: only a `.deb` package can be built (`npx tauri build` on Linux), and the
+    release workflow still builds for Windows only.
+  - The engines are built for Ubuntu (chat: 22.04 or later; images: 24.04 or later). On a system with older
+    libraries the engine's test at install fails with the reason.
+- **Next:** (1) a Linux sandbox for the engines and the file reader (Landlock or bubblewrap; the WSL kernel has
+  no Landlock, so it cannot be built on the development PC as it is); (2) memory caps (cgroups); (3) packaging
+  that updates itself (AppImage) and a Linux job in the release workflow.
 
 ### macOS
 - Apple Silicon Macs are well suited: their unified memory works like a large built-in GPU (Metal), so 8B–30B

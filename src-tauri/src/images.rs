@@ -484,14 +484,17 @@ pub async fn generate(
     let log_path = paths.logs().join(if crate::paths::is_preview() { "image-engine-preview.log" } else { "image-engine.log" });
     let mut log = std::fs::File::create(&log_path).context("cannot create the image engine log")?;
     // Inside a Windows sandbox with no network whenever the engine works the same in there.
+    #[cfg(windows)]
     let boxed = sandbox_works(paths, engine, work).await;
+    #[cfg(not(windows))]
+    let boxed: std::result::Result<(), String> = Err(crate::NO_SANDBOX_HERE.into());
     if let (Err(why), true) = (&boxed, crate::engine::sandbox_proven(paths, &engine.id)) {
         bail!("The image engine could not be started in the Windows sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the image engine in Setup and install it again.");
     }
     if let Err(why) = &boxed {
         // Never without the sandbox unless the user was told what that means and agreed.
         if !tokio::task::block_in_place(|| without_sandbox(why)) {
-            bail!("The image was not made: the image engine can't run in the Windows sandbox on this PC ({why}), and you chose not to run it without one.");
+            bail!("The image was not made: the image engine can't run in {} on this PC ({why}), and you chose not to run it without one.", if cfg!(windows) { "the Windows sandbox" } else { "a sandbox" });
         }
     }
     if let Ok(mut last) = LAST_SANDBOX.lock() {
@@ -499,12 +502,14 @@ pub async fn generate(
     }
     {
         use std::io::Write;
-        let _ = writeln!(log, "[Locruss] network block by Windows (sandbox): {}", match &boxed {
+        let _ = writeln!(log, "[Locruss] network block by the system (sandbox): {}", match &boxed {
             Ok(()) => "on".to_string(),
             Err(why) => format!("off ({why})"),
         });
     }
-    let mut running = if boxed.is_ok() {
+    let mut running = 'started: {
+        #[cfg(windows)]
+        if boxed.is_ok() {
         let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
         let model_dir = dir(paths, &m.id);
         let mut r = crate::sandbox::start(
@@ -520,8 +525,8 @@ pub async fn generate(
         .context("cannot start the image engine")?;
         crate::engine::note_sandbox_proven(paths, &engine.id);
         let (o, e) = (r.stdout.take().context("no output from the image engine")?, r.stderr.take().context("no output from the image engine")?);
-        Engine { stdout: Box::pin(tokio::fs::File::from_std(o)), stderr: Box::pin(tokio::fs::File::from_std(e)), process: Process::Boxed(r) }
-    } else {
+        break 'started Engine { stdout: Box::pin(tokio::fs::File::from_std(o)), stderr: Box::pin(tokio::fs::File::from_std(e)), process: Process::Boxed(r) };
+        }
         let mut cmd = tokio::process::Command::new(engine.server_exe());
         crate::server::keep_engine_private(&mut cmd);
         cmd.args(&args);
@@ -530,10 +535,13 @@ pub async fn generate(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // no console window
-        let mut child = cmd.spawn().context("cannot start the image engine")?;
+        // (On Linux the system ends it when Locruss ends; its memory is not capped there yet.)
+        let mut child = crate::server::spawn_engine(cmd).context("cannot start the image engine")?;
         // Its own Windows job: caps its memory, and ends it whenever this job handle closes (Stop, an
         // error, or Locruss closing or crashing). Without the cap it is not run at all.
+        #[cfg(windows)]
         let job = match child.raw_handle().map(|h| Job::limit(h, plan.memory_limit)) {
             Some(Ok(job)) => job,
             _ => {
@@ -542,7 +550,11 @@ pub async fn generate(
             }
         };
         let (o, e) = (child.stdout.take().context("no output from the image engine")?, child.stderr.take().context("no output from the image engine")?);
-        Engine { stdout: Box::pin(o), stderr: Box::pin(e), process: Process::Plain(child, job) }
+        #[cfg(windows)]
+        let process = Process::Plain(child, job);
+        #[cfg(not(windows))]
+        let process = Process::Plain(child);
+        Engine { stdout: Box::pin(o), stderr: Box::pin(e), process }
     };
 
     on_progress(Progress::Loading);
@@ -619,15 +631,25 @@ struct Engine {
 }
 
 enum Process {
+    #[cfg(windows)]
     Boxed(crate::sandbox::Running),
+    #[cfg(windows)]
     Plain(tokio::process::Child, #[allow(dead_code)] Job),
+    #[cfg(not(windows))]
+    Plain(tokio::process::Child),
 }
 
 impl Process {
     async fn kill(&mut self) {
         match self {
+            #[cfg(windows)]
             Process::Boxed(r) => r.kill(),
+            #[cfg(windows)]
             Process::Plain(child, _) => {
+                let _ = child.kill().await;
+            }
+            #[cfg(not(windows))]
+            Process::Plain(child) => {
                 let _ = child.kill().await;
             }
         }
@@ -636,8 +658,12 @@ impl Process {
     /// Whether it ended well and how to describe the way it ended; `None` while it runs.
     fn ended(&mut self) -> Result<Option<(bool, String)>> {
         Ok(match self {
+            #[cfg(windows)]
             Process::Boxed(r) => r.try_wait().map(|code| (code == 0, format!("exit code: {code:#x}"))),
+            #[cfg(windows)]
             Process::Plain(child, _) => child.try_wait()?.map(|s| (s.success(), s.to_string())),
+            #[cfg(not(windows))]
+            Process::Plain(child) => child.try_wait()?.map(|s| (s.success(), s.to_string())),
         })
     }
 }
@@ -650,6 +676,7 @@ fn engine_dir(paths: &Paths, engine: &Installed) -> PathBuf {
 /// and see exactly the graphics devices it sees outside (otherwise it would quietly work without the
 /// graphics card, many times slower). Found out once for each installed engine while Locruss is open;
 /// the reason is given when it can't.
+#[cfg(windows)]
 pub(crate) async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path) -> std::result::Result<(), String> {
     static KNOWN: std::sync::Mutex<Vec<(String, std::result::Result<(), String>)>> = std::sync::Mutex::new(Vec::new());
     let key = format!("{}|{}", engine_dir(paths, engine).display(), engine.installed_at);

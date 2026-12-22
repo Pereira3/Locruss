@@ -153,6 +153,7 @@ const JOIN_FAILED: &str = "The parts could not be joined into one model file (th
 
 /// Why joining failed, from the last things the tool said. Only fixed sentences are shown, never the
 /// tool's own text.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn join_failure(said: &str) -> &'static str {
     let said = said.to_lowercase();
     if said.contains("no space") || said.contains("not enough space") || said.contains("disk full") {
@@ -170,6 +171,13 @@ fn join_failure(said: &str) -> &'static str {
 /// llama.cpp's own reader, and a model file is never read by engine code outside the sandbox. The
 /// parts must be in a folder of Locruss's own (the sandbox is given that folder to read); the tool
 /// can write only to a work folder beside the result. Without the sandbox there is no join.
+#[cfg(not(windows))]
+pub async fn join(_: &AppHandle, _: &Path, _: &Path, _: &Path, _: u64, _: &str, _: Arc<AtomicBool>) -> Result<()> {
+    // The parts are only ever joined inside a sandbox, and Locruss has none on this system yet.
+    bail!("A model that comes in several parts can only be added on Windows for now. Use a model that is one file.")
+}
+
+#[cfg(windows)]
 pub async fn join(app: &AppHandle, tool: &Path, first: &Path, dest: &Path, total: u64, task: &str, cancel: Arc<AtomicBool>) -> Result<()> {
     let bin = tool.parent().context("the engine's folder is missing")?.to_path_buf();
     let parts = first.parent().context("the parts' folder is missing")?.to_path_buf();

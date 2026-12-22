@@ -18,7 +18,8 @@ does. Locruss runs on your own PC and its core is written in Rust. Until version
 
 ### Requirements
 
-- Windows 10 or 11, 64-bit. No administrator rights needed.
+- Windows 10 or 11, 64-bit. No administrator rights needed. (A first Linux version can be built from the source,
+  with limits: see "Building on Linux" below.)
 - At least 16 GB of RAM recommended (8 GB works with the smallest model).
 - Free disk space for the model you choose: 3–20 GB (about 7 GB more if you also want to create images).
 - Internet only during setup (to download the AI engine and a model). After that Locruss works offline.
@@ -410,6 +411,14 @@ defences, attachments read in a sandbox, a model per task, image creation and ed
 See [ROADMAP.md](ROADMAP.md) for what's next and [docs/HISTORY.md](docs/HISTORY.md) for what was built and why.
 
 ### Building
+
+**Building on Linux** (first version, tried in Ubuntu 24.04 under WSL only): install Rust, Node.js and Tauri's
+[Linux packages](https://tauri.app/start/prerequisites/#linux) (on Ubuntu: `build-essential libwebkit2gtk-4.1-dev
+libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`), then `npm install` and `npm run dev`, or
+`npx tauri build` for a `.deb` in `src-tauri/target/release/bundle/deb/`. Linux has no sandbox yet: the engines
+run with your own rights after a question that says so; PDF, Office and image attachments, dictation, split
+models and self-update are Windows-only for now. [ROADMAP.md](ROADMAP.md) section 5 lists what works and what
+does not.
 
 Requirements (Windows, only for building): [Rust](https://rustup.rs), Visual Studio 2022 Build Tools with the
 C++ workload (includes the Windows SDK), Node.js (only for the Tauri CLI).

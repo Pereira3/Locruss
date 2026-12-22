@@ -103,7 +103,8 @@ pub fn check_root(paths: &Paths, dir: &Path) -> Result<PathBuf> {
     if crate::paths::is_network_path(Path::new(&shown(&real))) {
         bail!("Network folders can't be used as a project. Choose a folder on this PC.");
     }
-    let lower = |p: &Path| PathBuf::from(shown(p).to_lowercase());
+    // (Windows does not tell upper from lower case in paths.)
+    let lower = |p: &Path| PathBuf::from(if cfg!(windows) { shown(p).to_lowercase() } else { shown(p) });
     let me = lower(&real);
     if me.parent().is_none() {
         bail!("A whole drive can't be a project. Choose the project's own folder.");
@@ -116,13 +117,19 @@ pub fn check_root(paths: &Paths, dir: &Path) -> Result<PathBuf> {
             }
         }
     }
+    // (Not all of /var and /run: on some systems home folders and plugged-in disks are there.)
+    let in_home = dirs::home_dir().and_then(|h| fs::canonicalize(h).ok()).is_some_and(|h| me.starts_with(h));
+    let system = ["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/dev", "/proc", "/sys", "/snap", "/run/user", "/run/systemd", "/var/lib", "/var/log", "/var/cache"];
+    if !cfg!(windows) && !in_home && system.iter().any(|sys| me.starts_with(sys)) {
+        bail!("System folders can't be used as a project.");
+    }
     if let Some(home) = dirs::home_dir().and_then(|h| fs::canonicalize(h).ok()) {
         let home = lower(&home);
         if home.starts_with(&me) {
             bail!("That folder holds your whole user profile. Choose the project's own folder.");
         }
         if let Ok(rest) = me.strip_prefix(&home) {
-            let parts: Vec<String> = rest.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+            let parts: Vec<String> = rest.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
             let personal = ["desktop", "documents", "downloads", "pictures", "music", "videos"];
             if parts.first().is_some_and(|p| p == "appdata") {
                 bail!("Folders of other programs (AppData) can't be used as a project.");

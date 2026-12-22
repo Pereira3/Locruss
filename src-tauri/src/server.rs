@@ -54,10 +54,75 @@ impl Status {
 /// Locruss, so they have no use for them.
 pub fn keep_engine_private(cmd: &mut tokio::process::Command) {
     for (k, _) in std::env::vars_os() {
-        if is_engine_setting(&k.to_string_lossy()) {
+        if !engine_may_see(&k.to_string_lossy()) {
             cmd.env_remove(&k);
         }
     }
+}
+
+/// Whether an engine started without a sandbox is given this variable of Locruss's environment.
+/// On Linux, where there is no sandbox yet, only what programs and graphics drivers need: tokens,
+/// keys and paths that other tools keep in the environment stay out of the engine's reach. (Not
+/// `LD_LIBRARY_PATH`: the engine's libraries are only ever its own, from its own folder.)
+pub fn engine_may_see(name: &str) -> bool {
+    if is_engine_setting(name) {
+        return false;
+    }
+    if cfg!(windows) {
+        return true;
+    }
+    matches!(
+        name,
+        "PATH" | "HOME" | "USER" | "LOGNAME" | "LANG" | "LANGUAGE" | "TZ" | "TMPDIR" | "DISPLAY" | "WAYLAND_DISPLAY" | "DRI_PRIME"
+            | "XDG_RUNTIME_DIR" | "XDG_CACHE_HOME" | "XDG_CONFIG_HOME" | "XDG_DATA_HOME" | "XDG_DATA_DIRS" | "XDG_CONFIG_DIRS" | "AMD_VULKAN_ICD"
+    ) || ["LC_", "VK_", "__VK", "MESA_", "RADV_", "__NV", "__GL", "__EGL", "CUDA_", "NVIDIA_", "OMP_"].iter().any(|p| name.starts_with(p))
+}
+
+/// Starts an engine that runs without a sandbox. On Linux the system ends it when Locruss ends,
+/// however Locruss ends (closed, crashed or killed): Linux ties that to the thread that started
+/// the program, so it is started from a thread of its own that stays for as long as it runs.
+pub(crate) fn spawn_engine(mut cmd: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        let me = std::process::id();
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Locruss ended between starting it and this line: nothing would end it later.
+                if libc::getppid() as u32 != me {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        let runtime = tokio::runtime::Handle::current();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("engine-parent".into()).spawn(move || {
+            let child = {
+                let _in = runtime.enter();
+                cmd.spawn()
+            };
+            let pid = child.as_ref().ok().and_then(|c| c.id());
+            if tx.send(child).is_err() {
+                return; // nobody took it: dropped here, which ends it
+            }
+            // Stays while the program is a running child of Locruss.
+            let mine = format!("PPid:\t{me}\n");
+            while let Some(pid) = pid {
+                match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+                    Ok(status) if !status.contains(&mine) => break,
+                    // Gone. (Any other trouble reading is not a reason to leave: leaving ends the engine.)
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    _ => std::thread::sleep(Duration::from_millis(500)),
+                }
+            }
+        })?;
+        rx.recv().map_err(|_| std::io::Error::other("the engine's thread ended"))?
+    }
+    #[cfg(not(target_os = "linux"))]
+    cmd.spawn()
 }
 
 pub fn is_engine_setting(name: &str) -> bool {
@@ -618,10 +683,10 @@ impl Server {
         #[cfg(windows)]
         let boxed = self.start_boxed(paths, a, &args, &key, &log).await;
         #[cfg(not(windows))]
-        let boxed: std::result::Result<(Engine, u16), String> = Err("not on this system".into());
+        let boxed: std::result::Result<(Engine, u16), String> = Err(crate::NO_SANDBOX_HERE.into());
         {
             use std::io::Write;
-            let _ = writeln!(log, "[Locruss] network block by Windows (sandbox): {}", match &boxed {
+            let _ = writeln!(log, "[Locruss] network block by the system (sandbox): {}", match &boxed {
                 Ok(_) => "on".to_string(),
                 Err(why) => format!("off ({why})"),
             });
@@ -637,7 +702,7 @@ impl Server {
                 // Never without the sandbox unless the user was told what that means and agreed.
                 if !tokio::task::block_in_place(|| crate::ask_without_sandbox(app, &why)) {
                     *self.boxed.lock().unwrap() = None; // nothing was started
-                    bail!("The AI engine was not started: it can't run in the Windows sandbox on this PC ({why}), and you chose not to run it without one.");
+                    bail!("The AI engine was not started: it can't run in {} on this PC ({why}), and you chose not to run it without one.", if cfg!(windows) { "the Windows sandbox" } else { "a sandbox" });
                 }
                 let port = free_port()?;
                 let mut cmd = Command::new(a.engine.server_exe());
@@ -652,7 +717,7 @@ impl Server {
                     .kill_on_drop(true);
                 #[cfg(windows)]
                 cmd.creation_flags(0x0800_0000); // no console window
-                let child = cmd.spawn().context("cannot start the engine")?;
+                let child = spawn_engine(cmd).context("cannot start the engine")?;
                 // Windows ends the engine automatically when Locruss ends, however it ends (closed,
                 // crashed or killed), so it can never be left running in the background.
                 #[cfg(windows)]
@@ -886,9 +951,40 @@ fn port_is_ours(port: u16, pid: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn port_is_ours(port: u16, pid: u32) -> bool {
+    let Ok(table) = fs::read_to_string("/proc/net/tcp") else { return false }; // fail closed
+    let listening = listening_sockets(&table, port);
+    let Ok(open) = fs::read_dir(format!("/proc/{pid}/fd")) else { return false };
+    // What the process has open: its sockets read "socket:[number]".
+    let own: Vec<u64> = open
+        .flatten()
+        .filter_map(|e| fs::read_link(e.path()).ok())
+        .filter_map(|l| l.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok())
+        .collect();
+    !listening.is_empty() && listening.iter().all(|s| own.contains(s))
+}
+
+/// The sockets listening on `port` at 127.0.0.1 or 0.0.0.0, by their number, from Linux's table of
+/// connections (`/proc/net/tcp`).
+#[cfg(any(target_os = "linux", test))]
+fn listening_sockets(table: &str, port: u16) -> Vec<u64> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            // sl, local address, remote address, state, queues, timer, retransmits, user, timeout, socket number
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (addr, p) = f.get(1)?.split_once(':')?;
+            let here = *f.get(3)? == "0A" && u16::from_str_radix(p, 16).ok()? == port && matches!(addr, "0100007F" | "00000000");
+            if here { f.get(9)?.parse().ok() } else { None }
+        })
+        .collect()
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 fn port_is_ours(_port: u16, _pid: u32) -> bool {
-    true // Linux support is not done yet; a /proc check goes here then
+    true // no check on this system yet
 }
 
 /// Owning process ids of the IPv4 TCP listeners on `port` at 127.0.0.1 or 0.0.0.0.
@@ -975,6 +1071,18 @@ mod port_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn linux_listeners_are_read_from_the_connection_table() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0000000000000000 100 0 0 10 0\n\
+   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4343 1 0000000000000000 100 0 0 10 0\n\
+   2: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 5555 1 0000000000000000 100 0 0 10 0\n\
+   3: 0100007F:1F90 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 6666 1 0000000000000000 100 0 0 10 0\n";
+        assert_eq!(super::listening_sockets(table, 8080), [4242, 4343]);
+        assert_eq!(super::listening_sockets(table, 8081), [5555]);
+        assert!(super::listening_sockets(table, 9).is_empty());
+    }
+
     use super::is_engine_setting;
 
     #[test]

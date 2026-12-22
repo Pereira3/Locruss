@@ -1,3 +1,7 @@
+// Linux has no sandbox, protected file reader or dictation yet: the code only those use is not
+// used there.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports, unused_labels))]
+
 mod attach;
 mod changes;
 mod commands;
@@ -408,7 +412,7 @@ async fn uninstall_everything(app: AppHandle, state: State<'_, AppState>) -> Res
     if !paths::is_locruss_data_folder(&state.paths()?.root) {
         return Err("Your data folder still has Lychnos's name. Restart Locruss and choose Continue (or Go back to Lychnos) first.".into());
     }
-    if !native_confirm(&app, "Delete everything?", "Permanently delete ALL your Locruss chats, downloaded models, AI engines and settings, then uninstall Locruss? This cannot be undone.", "Delete everything") {
+    if !native_confirm(&app, "Delete everything?", if cfg!(windows) { "Permanently delete ALL your Locruss chats, downloaded models, AI engines and settings, then uninstall Locruss? This cannot be undone." } else { "Permanently delete ALL your Locruss chats, downloaded models, AI engines and settings? This cannot be undone." }, "Delete everything") {
         return Err("Cancelled".into());
     }
     for flag in state.tasks.lock().unwrap().values() {
@@ -531,6 +535,8 @@ struct ImageModelView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Overview {
+    /// The system Locruss runs on ("windows", "linux"): some things exist only on one of them.
+    os: &'static str,
     hardware: Hardware,
     engine_recommendation: engine::Recommendation,
     engines: Vec<EngineView>,
@@ -572,7 +578,7 @@ fn overview(state: State<AppState>) -> Res<Overview> {
     let engine_views = |kind: engine::Kind| -> Vec<EngineView> {
         engine::BUILDS
             .iter()
-            .filter(|b| b.kind == kind)
+            .filter(|b| b.kind == kind && b.here())
             .map(|b| EngineView {
                 build: b.clone(),
                 installed: engine::installed(&paths, b.id),
@@ -616,6 +622,7 @@ fn overview(state: State<AppState>) -> Res<Overview> {
         })
         .collect();
     Ok(Overview {
+        os: std::env::consts::OS,
         hardware: hw.clone(),
         recommended_model: models::recommend(models::Role::Chat, hw, build),
         recommended_coding: models::recommend(models::Role::Coding, hw, build),
@@ -694,12 +701,16 @@ async fn add_custom_model(state: State<'_, AppState>, repo: String, path: String
 /// The tool that joins the parts of a split model: `llama-gguf-split`, which comes with the chat
 /// engine in use. Only a file in that engine's own folder is ever run.
 fn join_tool(state: &AppState, paths: &Paths) -> Res<PathBuf> {
+    // The parts are only ever joined inside a sandbox: said before anything is downloaded.
+    if !cfg!(windows) {
+        return Err("A model that comes in several files can only be added on Windows for now. Choose a model that is one file.".into());
+    }
     let engine = state
         .settings()
         .engine
         .and_then(|id| engine::installed(paths, &id))
         .ok_or("This model comes in several files. Install an AI engine in Setup first: it brings the tool that joins them.")?;
-    let tool = engine.server_exe().with_file_name("llama-gguf-split.exe");
+    let tool = engine.server_exe().with_file_name(if cfg!(windows) { "llama-gguf-split.exe" } else { "llama-gguf-split" });
     if !tool.is_file() {
         return Err("The installed AI engine has no tool to join split models. Update the engine in Setup (Check for engine updates), or remove it and install it again.".into());
     }
@@ -921,6 +932,10 @@ async fn install_recommended_engine(app: AppHandle, state: State<'_, AppState>, 
     Err(format!("No engine build worked on this PC. {}", errors.join(" / ")))
 }
 
+/// Why an engine is not in a sandbox on a system where Locruss has none.
+#[cfg(not(windows))]
+pub(crate) const NO_SANDBOX_HERE: &str = "Locruss has no sandbox on this system yet";
+
 /// A Windows dialog for destructive actions. Shown by the app itself (not the web page), so even
 /// a compromised page could not confirm it on the user's behalf.
 /// An engine can't run in the Windows sandbox on this PC: may it run without one? Asked once, with
@@ -930,6 +945,20 @@ pub(crate) fn ask_without_sandbox(app: &AppHandle, why: &str) -> bool {
     if state.settings.lock().unwrap().run_without_sandbox {
         return true;
     }
+    #[cfg(not(windows))]
+    {
+        let _ = why;
+        let text = "On Windows, Locruss runs its AI engines inside a sandbox: a closed space in which the engine can read only its own files and the model, and is kept off the network. Locruss has no such sandbox on Linux yet.\n\n\
+             Here the engine runs with your own rights. Locruss still gives it no way to go online, keeps it on this PC, and passes it none of the keys and tokens other programs keep in your environment. But a model file made to attack the engine could read your files or use the network. Only continue with models you trust, such as the ones in Locruss's own list.\n\n\
+             Your answer is remembered. You can take it back in Setup → AI engines.";
+        let ok = native_confirm(app, "Run the AI engine without a sandbox?", text, "Run without a sandbox");
+        if ok {
+            let _ = state.update_settings(|s| s.run_without_sandbox = true);
+        }
+        return ok;
+    }
+    #[cfg(windows)]
+    {
     let text = format!(
         "Locruss normally runs its AI engines inside a Windows sandbox: a closed space in which the engine can read only its own files and the model, and Windows keeps it off the network.\n\n\
          On this PC the engine could not be started inside it ({why}). The usual cause is a graphics driver that does not work inside the sandbox; updating the driver can fix it.\n\n\
@@ -941,6 +970,7 @@ pub(crate) fn ask_without_sandbox(app: &AppHandle, why: &str) -> bool {
         let _ = state.update_settings(|s| s.run_without_sandbox = true);
     }
     ok
+    }
 }
 
 /// Setup → "Ask me again": takes back the permission to run engines without the sandbox.
@@ -1005,7 +1035,7 @@ fn not_in_preview() -> Res<()> {
 /// IDs come from the UI: only accept known ones, so an ID can never be used as a path
 /// (e.g. "....Documents") to read, run or delete files elsewhere.
 fn known_engine(id: &str) -> Res<()> {
-    engine::find(id).map(|_| ()).ok_or_else(|| "Unknown AI engine.".into())
+    engine::find(id).filter(|b| b.here()).map(|_| ()).ok_or_else(|| "Unknown AI engine.".into())
 }
 
 fn known_model(paths: &Paths, id: &str) -> Res<()> {
@@ -2263,6 +2293,10 @@ struct UpdateInfo {
 /// Until the GitHub repository is filled in (tauri.conf.json → plugins.updater.endpoints),
 /// updates are switched off instead of failing with a confusing network error.
 fn updates_configured(app: &AppHandle) -> Res<()> {
+    // Only the Windows installer updates itself so far.
+    if !cfg!(windows) {
+        return Err("Locruss does not update itself on this system yet: new versions are on its releases page.".into());
+    }
     let ok = app.config().plugins.0.get("updater")
         .and_then(|u| u.get("endpoints"))
         .and_then(|e| e.as_array())
@@ -2556,6 +2590,9 @@ pub fn run() {
         .expect("error while building the app")
         .run(|app, event| {
             if let RunEvent::Exit = event {
+                // (On Linux a command still running in a coding chat ends with everything it started.)
+                #[cfg(not(windows))]
+                commands::end_all();
                 app.state::<AppState>().server.kill_now();
             }
         });
