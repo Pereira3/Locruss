@@ -10,7 +10,7 @@ What is still to do, **most important first**. Finished work, and the decisions 
 | 1 | Improvements to what exists: models, attachments, images, web search, engines | Now |
 | 2 | Security follow-ups (residual risks) | Open |
 | 3 | Release follow-ups | Open |
-| 4 | **Coding coworker**: agent mode for a project folder (phase 5) | After 1 to 3 |
+| 4 | **Coding coworker**: agent mode for a project folder (phase 5) | Steps 1 to 3 built (2 and 3 not yet released) |
 | 5 | MCP tools: local files, other apps (phase 4b) | Planned, low priority: shortly before other platforms |
 | 6 | Other platforms: **Linux**, **macOS**, **phones (Android first)** | Later |
 
