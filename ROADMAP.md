@@ -9,7 +9,7 @@ What is still to do, **most important first**. Finished work, and the decisions 
 |---|---|---|
 | 1 | Known limits of what exists: attachments, images, web search | Open |
 | 2 | Security: residual risks | Documented |
-| 3 | **Coding coworker**: agent mode for a project folder (phase 5) | Steps 1 to 3 built (2 and 3 not yet released) |
+| 3 | **Coding coworker**: agent mode for a project folder (phase 5) | Steps 1 to 3 built |
 | 4 | Other platforms: **Linux first**, then macOS and phones (Android first) | Linux: a first version runs, with its sandbox, memory limits and self-update (see section 4) |
 | 5 | MCP tools: local files, other apps (phase 4b) | Lowest priority |
 
@@ -67,7 +67,7 @@ llama.cpp b13604: what is new there is off unless asked for, and Locruss asks fo
 - **Step 1, built (released in 0.2.0): reading a project.** In a coding chat (`</> Code`), *Add project folder*
   links one folder to the chat; the AI can list, read and search its files, and nothing else. Details in
   [docs/HISTORY.md](docs/HISTORY.md).
-- **Step 2, built (not yet released): changes the user approves.** The AI proposes a change to a file or a new
+- **Step 2, built: changes the user approves.** The AI proposes a change to a file or a new
   file; the chat shows it as a card with **Apply** and **Reject**, and nothing is written before Apply. Every
   applied change has **Undo** (and **Undo all** per answer). Automatic approval is a switch per chat, off by
   default. Details in [docs/HISTORY.md](docs/HISTORY.md).
@@ -88,7 +88,7 @@ llama.cpp b13604: what is new there is off unless asked for, and Locruss asks fo
   - Folders are moved or deleted one file at a time (there is no change that takes a whole folder).
   - A change the model wrote as text instead of making it as a request (small models do) is always shown
     first, also with automatic approval.
-- **Step 3, built (not yet released): commands the user approves.** The AI proposes one command (tests, a build,
+- **Step 3, built: commands the user approves.** The AI proposes one command (tests, a build,
   `git status`); the chat shows the exact program and arguments with **Run**, **Run with internet access** and
   **Don't run**. Asked every time: automatic approval of file changes never covers commands. Details in
   [docs/HISTORY.md](docs/HISTORY.md).

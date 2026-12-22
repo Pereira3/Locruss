@@ -7,13 +7,14 @@ because it records the design and security decisions behind each feature. Newest
 
 | Version | What |
 |---|---|
+| 0.3.0 (2026-12-22) | Coding coworker steps 2 and 3 (changes and commands the user approves, with undo); dictation; old Office files, scans drawn as pages, pictures inside documents; editing one part of an image; split models joined by Locruss; Stop at once; a first Linux version (sandboxed engines, memory limits, self-updating AppImage) |
 | 0.2.0 | Renamed to Locruss; themes; own top bar; coding chats can read a project folder (coding coworker, step 1) |
 | 0.1.3 (2026-12-14) | Guide tab and corner messages; importing a model file; split models from a Hugging Face link; Excel, PowerPoint and OpenDocument attachments; scanned PDFs as page images; choosing PDF pages; engine updates and re-check of engine files; DuckDuckGo pacing; a second, smaller editing model |
 | 0.1.2 (2026-12-06) | Editing images (FLUX.2 [klein] 4B); demand ratings; fewer model switches |
 | 0.1.1 (released 2026-12-06; in-app update from 0.1.0 verified on another PC) | Attachments (files and images) read in an isolated sandbox; model roles (a model per task); creating images (stable-diffusion.cpp) with memory safeguards; coding chats with their own model and instructions; search across chats; tokens/second; model Verify; more security hardening; redesigned chat bar and Setup |
 | 0.1.0 | Engine install + recommendation, model download, memory/context safeguards, streaming chat, web search with prompt-injection defences, custom models from Hugging Face, signed in-app updates |
 
-## Not yet released (from 2026-12-16)
+## 0.3.0 (2026-12-16 to 2026-12-22)
 
 ### Linux: the engines' sandbox, memory limits and self-update; small fixes (2026-12-22)
 - **Both engines run in a sandbox on Linux** (`linux.rs`, made with bubblewrap, like the file reader's): no
