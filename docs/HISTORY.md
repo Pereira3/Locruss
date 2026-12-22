@@ -97,7 +97,6 @@ because it records the design and security decisions behind each feature. Newest
   compile and the automated tests pass, but no automated test covers them and they were not reviewed again.
 - **Known:** the Speech card offers no engine update button (the update check and command already cover the speech
   engine; only the button is missing). *Remove dictation* and setting it up again gets the newest engine.
-- **Later:** reading answers aloud; hands-free conversation.
 
 ### Whole-app review (2026-12-16)
 One independent reviewer read everything except the dictation code. No high finding; `paths.rs`, `sandbox.rs`,

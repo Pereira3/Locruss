@@ -48,8 +48,6 @@ See also **Known limitations** at the end.
 
 ### Voice
 - **Dictation** (speech to text) is built, not yet released.
-- Reading answers aloud, with Windows' own offline voices first.
-- Hands-free conversation, only if the two above feel good in use.
 
 ### Engines
 - Experimental builds (ROCm, SYCL, OpenVINO) are hidden behind "Show advanced options" and never recommended.
