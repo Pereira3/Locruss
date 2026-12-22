@@ -173,9 +173,15 @@
               <dt>📁 Project folder (in a coding chat)</dt>
               <dd>In that line, <b>Add project folder</b> lets you choose the folder of one project. In this chat the AI
                 can then <b>list, read and search</b> its files to answer ("where is the login handled?", "explain this
-                file", "why does this error happen?"). It can only look inside that folder, and it <b>cannot change
-                files or run anything</b>: changes are shown as code for you to apply. Files that usually hold passwords
-                or keys (such as <code>.env</code>) are never read, and web search is not used in such a chat, also after the folder is removed. The chat
+                file", "why does this error happen?"). It can also <b>propose changes</b> ("fix this", "add a test for
+                that"): each one is shown as a card with the removed lines in red and the added ones in green, and
+                <b>nothing is written until you press Apply</b>. Every applied change has <b>Undo</b> (Locruss keeps a
+                copy of the file as it was), which works as long as the file was not changed again since. In the line
+                above the message box, <b>Changes: ask me first</b> can be switched to apply changes at once in that
+                chat; it is off again when Locruss is closed, and files of tool settings (names starting with a dot)
+                are always shown first. It can only work inside that folder, and it <b>cannot delete files or run
+                anything</b>. Files that usually hold passwords
+                or keys (such as <code>.env</code>) are never read or written, and web search is not used in such a chat, also after the folder is removed. The chat
                 shows every file it read and every search it made. A project folder needs a coding model, because general models guess too
                 much about code they have not read. Check what it says against the code: local models make mistakes.
                 The ✕ beside the folder removes it from the chat; turning Code off does too.</dd>

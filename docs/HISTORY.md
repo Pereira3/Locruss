@@ -15,6 +15,49 @@ because it records the design and security decisions behind each feature. Newest
 
 ## Not yet released (from 2026-12-16)
 
+### Coding coworker, step 2: changes you approve (2026-12-22)
+- **What:** in a coding chat with a project folder, the AI can propose a change to a file or a new file. The chat
+  shows it as a card (removed lines red, added lines green) with **Apply**, **Apply, and don't ask again in this
+  chat** and **Reject**. Nothing is written before Apply. Applied changes have **Undo**, an answer with several has
+  **Undo all**, and a line sums up what the answer changed. *Changes: ask me first* in the line above the message
+  box switches automatic approval for that chat (asks for confirmation, and is off again when Locruss is closed).
+- **How:** two tools for the model, `edit_file` (replace one piece of text, which must be found exactly once) and
+  `create_file` (`src-tauri/src/changes.rs`). The file's own line endings are kept. Before a file is changed, a copy
+  is saved in the chat's folder in Locruss's data (deleted with the chat); Undo only goes ahead if the file still
+  holds exactly what the change wrote.
+- **Limits kept:** only inside the project folder (checked on the real location, and again at the moment of
+  writing), never inside `.git`, `.ssh` and similar, never files that usually hold passwords or keys, never over an
+  existing file when creating. Files or folders whose name starts with a dot (tool settings) are always shown
+  first, also with automatic approval. No deleting, renaming or running anything.
+- **After a rejection** the answer makes no more changes: in the first trial the model proposed the rejected
+  change again and then others nobody asked for.
+- **Trial (Qwen3-Coder 30B-A3B, 16K context, a two-file Python project):** fix a crash on an empty list (applied,
+  correct), create a test file (applied, correct), rename a function (rejected: one question, file untouched),
+  add a function and its test with automatic approval (two files changed, correct), Undo and Undo all (files
+  back exactly as before). Larger projects and longer changes were not tried.
+- **Review (one reviewer, the whole change):** no high finding: no way found to write outside the project folder,
+  to have one answer approve another question, or to switch automatic approval on without the user. Fixed, two
+  medium: changes applied before an answer failed kept no card (they are now saved with the "No answer" reply);
+  a card could hide what was approved (lines are shown up to 2000 characters and the card says when it is cut,
+  a change to the last line break is said in words). Fixed, small: the record is saved before the file is
+  touched and the file is put back if writing fails; automatic approval ends when the chat's folder changes;
+  undo only works in the folder the change was made in; folders for a new file are made one level at a time;
+  the approval state is read per chat; a change without its record still shows as a line; Undo all goes on
+  after one failure; the whole path is shown when approving, invisible characters are marked on cards and not
+  accepted in new names; the export names changes.
+- **Second review (one reviewer, the fixes and `changes.rs` again):** no high or medium finding; all eleven fixes
+  hold. Fixed, small: a carriage return by itself in the model's text is dropped (it did not show on the card);
+  line and paragraph separators are marked on cards and not accepted in new names; long lines wrap on the card
+  instead of running off to the side; a new file that could not be written whole is removed, and a failed write
+  or undo puts the file back (if that fails too, the message says where the copy from before is); a new file
+  never makes a deleted project folder again; the line under the message box no longer shows a stale "applied
+  automatically"; a chat that changed project files counts as having read them (web search stays off). Recorded,
+  not fixed: the "No answer" reply is saved in two steps; a change ended with Stop is recorded as rejected. These
+  fixes were not reviewed again.
+- **Last trial on the final code:** fix, new file and Undo correct again. Asked to rename a function, the model
+  made no change at all and still wrote that it had renamed it. The instructions now forbid that, and an answer
+  in a project chat that changed nothing says "No files were changed by this answer." under it.
+
 ### Dictation: speech to text (2026-12-16)
 - **What:** a 🎤 button in the chat. Click, speak, click again: the text is put in the message box (not sent).
   Set up once in Setup → AI engines → Speech engine (engine 9 MB, Base model 148 MB or Small 488 MB).

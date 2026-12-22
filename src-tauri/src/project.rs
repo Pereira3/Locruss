@@ -208,7 +208,7 @@ fn is_device(component: &str) -> bool {
 
 /// The real location of a path the model gave, which must be inside the project folder.
 /// `root` is the folder's real location (from `check_root`).
-fn resolve(root: &Path, given: &str) -> Result<PathBuf> {
+pub(crate) fn resolve(root: &Path, given: &str) -> Result<PathBuf> {
     let rel = given.trim().replace('\\', "/");
     let rel = rel.trim_matches('/');
     let mut full = root.to_path_buf();
@@ -237,8 +237,64 @@ fn resolve(root: &Path, given: &str) -> Result<PathBuf> {
     Ok(real)
 }
 
+/// Where a file that does not exist yet would be, for a path the model gave. It must be inside the
+/// project folder: the nearest folder that exists is found for real (so a link in the way can't
+/// lead out), and the folders still to be made are plain names under it.
+pub(crate) fn resolve_new(root: &Path, given: &str) -> Result<PathBuf> {
+    let rel = given.trim().replace('\\', "/");
+    let rel = rel.trim_matches('/');
+    let mut names: Vec<String> = Vec::new();
+    for part in Path::new(rel).components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                if name.contains(':') || is_device(&name) || name.ends_with(['.', ' ']) || name.chars().any(|c| c.is_control() || crate::untrusted::is_invisible(c) || "<>\"|?*\u{2028}\u{2029}".contains(c)) {
+                    bail!("'{given}' is not a usable path");
+                }
+                names.push(name.to_string());
+            }
+            _ => bail!("paths are relative to the project folder and can't use '..' or a drive ('{given}')"),
+        }
+    }
+    let Some(file) = names.last().cloned() else { bail!("give the new file's path, relative to the project folder") };
+    if names.len() > 12 {
+        bail!("'{given}' is too deep");
+    }
+    if is_secret(&file) {
+        bail!("'{file}' looks like a file of passwords or keys: Locruss does not write those");
+    }
+    if let Some(private) = names.iter().map(|n| n.to_lowercase()).find(|n| PRIVATE_DIRS.contains(&n.as_str())) {
+        bail!("Locruss does not write inside '{private}' folders: they hold sign-in details or Git's own data");
+    }
+    // The folders that exist already, followed for real.
+    let mut existing = root.to_path_buf();
+    let mut made = 0;
+    for name in &names[..names.len() - 1] {
+        let next = existing.join(name);
+        if fs::symlink_metadata(&next).is_err() {
+            break;
+        }
+        existing = next;
+        made += 1;
+    }
+    let real = fs::canonicalize(&existing).map_err(|_| anyhow::anyhow!("'{rel}' can't be reached in the project"))?;
+    if !real.starts_with(root) || !real.is_dir() {
+        bail!("'{given}' leads outside the project folder");
+    }
+    let inside = real.strip_prefix(root).unwrap_or(Path::new(""));
+    if let Some(private) = inside.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).find(|c| PRIVATE_DIRS.contains(&c.as_str())) {
+        bail!("Locruss does not write inside '{private}' folders: they hold sign-in details or Git's own data");
+    }
+    let full = names[made..].iter().fold(real, |p, n| p.join(n));
+    if fs::symlink_metadata(&full).is_ok() {
+        bail!("'{rel}' already exists: use edit_file to change it");
+    }
+    Ok(full)
+}
+
 /// A path inside the project as the model should write it.
-fn relative(root: &Path, real: &Path) -> String {
+pub(crate) fn relative(root: &Path, real: &Path) -> String {
     real.strip_prefix(root).map_or_else(|_| shown(real), |r| r.to_string_lossy().replace('\\', "/"))
 }
 
@@ -253,7 +309,7 @@ fn too_little_room(room: usize) -> Result<usize> {
 }
 
 /// The file's text, or why it isn't given.
-fn text_of(path: &Path) -> Result<String> {
+pub(crate) fn text_of(path: &Path) -> Result<String> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if is_secret(&name) {
         bail!("'{name}' looks like a file of passwords or keys: Locruss does not read those");

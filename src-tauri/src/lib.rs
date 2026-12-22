@@ -1,4 +1,5 @@
 mod attach;
+mod changes;
 mod chats;
 mod context;
 mod download;
@@ -951,6 +952,36 @@ fn ask_sandbox_again(state: State<AppState>) -> Res<()> {
 #[tauri::command]
 fn answer_search(id: String, allow: bool, always: bool) {
     chats::answer_search(&id, allow, always);
+}
+
+/// The changes to project files kept with a chat (for their cards).
+#[tauri::command]
+fn chat_changes(state: State<AppState>, id: String) -> Res<Vec<changes::Change>> {
+    changes::all(&state.paths()?, &id).map_err(err)
+}
+
+/// Takes back a change that was applied to a file of the chat's project folder.
+#[tauri::command]
+fn undo_change(state: State<AppState>, chat_id: String, change_id: String) -> Res<changes::Change> {
+    not_in_preview()?;
+    // Not while an answer is being written (it may be changing the same files).
+    state.begin_task(GENERATING).map_err(|e| busy_or(e, "Wait for the answer to finish first."))?;
+    let _held = Held(&state, GENERATING.into());
+    let paths = state.paths()?;
+    let chat = chats::load(&paths, &chat_id).map_err(err)?;
+    let root = chats::project_root(&paths, &chat).map_err(err)?.ok_or("This chat has no project folder any more, so the change can't be undone here.")?;
+    changes::undo(&paths, &chat_id, &root, &change_id).map_err(err)
+}
+
+/// Whether file changes are applied without asking in this chat (until Locruss is closed).
+#[tauri::command]
+fn auto_changes(chat_id: String) -> bool {
+    chats::auto_changes(&chat_id)
+}
+
+#[tauri::command]
+fn set_auto_changes(chat_id: String, on: bool) {
+    chats::set_auto_changes(&chat_id, on);
 }
 
 fn native_confirm(app: &AppHandle, title: &str, text: &str, ok: &str) -> bool {
@@ -2480,6 +2511,10 @@ pub fn run() {
             list_chats,
             search_chats,
             get_chat,
+            chat_changes,
+            undo_change,
+            auto_changes,
+            set_auto_changes,
             delete_chat,
             rename_chat,
             export_chat,

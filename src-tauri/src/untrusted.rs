@@ -24,7 +24,7 @@ use scraper::{ElementRef, Html, Node, Selector};
 
 /// Characters with no visible form that can carry hidden text: Unicode format characters
 /// (category Cf), variation selectors, and a few invisible fillers.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(c as u32,
         0x00AD                  // soft hyphen
         | 0x034F                // combining grapheme joiner

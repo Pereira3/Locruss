@@ -95,16 +95,21 @@ See also **Known limitations** at the end.
 - **Step 1, built (released in 0.2.0): reading a project.** In a coding chat (`</> Code`), *Add project folder*
   links one folder to the chat; the AI can list, read and search its files, and nothing else. Details in
   [docs/HISTORY.md](docs/HISTORY.md).
-- **Step 2, next: changes the user approves (design agreed 2026-12-15).**
-  - The AI proposes a change; the chat shows it as a **change card** (file name, removed lines in red, added
-    lines in green) with **Apply** and **Reject**. Nothing is written before Apply.
-  - **Undo** on every applied change, and **Undo all** for what one answer changed: before writing, Locruss keeps
-    a copy of the original file in its own data folder, so undo works without Git.
-  - A short summary at the end of an answer ("Changed 3 files, created 1").
-  - **Automatic approval** is a switch per chat, off by default and off again in every new chat. It covers file
-    changes inside the project folder only; changes are then applied at once and shown as cards with Undo.
-  - Writing keeps the limits of reading: only inside the project folder, never through links, never files
-    that usually hold passwords or keys.
+- **Step 2, built (not yet released): changes the user approves.** The AI proposes a change to a file or a new
+  file; the chat shows it as a card with **Apply** and **Reject**, and nothing is written before Apply. Every
+  applied change has **Undo** (and **Undo all** per answer). Automatic approval is a switch per chat, off by
+  default. Details in [docs/HISTORY.md](docs/HISTORY.md).
+- **Known limits of step 2:**
+  - The AI cannot delete, rename or move files.
+  - Undo is refused when the file was changed again after the change (by you, another program or a later
+    change): undo the later change first, or use your editor or Git.
+  - A change replaces one piece of text that must be found exactly once in the file; a local model sometimes
+    gets that text wrong, and the change is then not made (the chat says so).
+  - Only UTF-8 text files are changed.
+  - With automatic approval, only files and folders whose name starts with a dot are still shown first. Files
+    that tools run but that have no dot (`package.json` scripts, `Makefile`, `build.rs`) are written without
+    asking, so it is for projects the user trusts (the switch says so).
+  - Folders made for a new file stay when the file's creation is undone.
 - **Step 3, later: running commands** (tests, builds, Git). Each command is confirmed by the user and is never
   covered by automatic approval. It runs in the Windows sandbox where that works (no network, the project
   folder only, memory and time limits, ended with Locruss).

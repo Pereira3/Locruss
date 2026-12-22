@@ -1143,6 +1143,8 @@ async function showChat(id) {
   ui.chat = chat;
   ui.coding = !!ui.chat?.coding;
   ui.project = projectOf(ui.chat);
+  await loadChanges(id);
+  if (ui.chatId !== id) return;
   // A folder chosen for a new chat that was never sent does not carry over to the next one.
   if (!id) invoke("clear_project", { chatId: null }).catch(() => {});
   ui.editSource = null;
@@ -1167,7 +1169,8 @@ function messageEl(m) {
     bubble.textContent = m.content;
     if (!m.content) bubble.classList.add("hidden");
   } else {
-    if (m.tools && m.tools.length) bubble.appendChild(toolsEl(m.tools));
+    const looked = (m.tools || []).filter((t) => !(t.kind === "change" && t.change && ui.changes?.[t.change])); // those are cards
+    if (looked.length) bubble.appendChild(toolsEl(looked));
     if (m.reasoning) {
       const det = document.createElement("details");
       det.className = "reasoning";
@@ -1179,7 +1182,17 @@ function messageEl(m) {
       bubble.appendChild(det);
     }
     if (m.attachments && m.attachments.length) bubble.appendChild(createdImagesEl(m.attachments, m.chatId));
+    const cards = changesEl(m.tools || []);
+    if (cards) bubble.appendChild(cards);
     bubble.appendChild(md(m.content));
+    // A local model sometimes says it changed a file when it did not: the chat says what is true.
+    const inProject = (m.tools || []).some((t) => ["list", "file", "find", "change"].includes(t.kind));
+    if (m.created && inProject && !(m.tools || []).some((t) => t.kind === "change" && ui.changes?.[t.change]?.status === "applied")) {
+      const none = document.createElement("div");
+      none.className = "msg-meta";
+      none.textContent = "No files were changed by this answer.";
+      bubble.appendChild(none);
+    }
     if (m.stats) {
       const meta = document.createElement("div");
       meta.className = "msg-meta";
@@ -1634,7 +1647,7 @@ function toolsEl(tools) {
     const det = document.createElement("details");
     det.className = "tool" + (t.running ? " running" : "") + (t.ok === false ? " failed" : "");
     // In the chat's project folder: a folder listed, a file read, a text looked for.
-    const inProject = { list: `📂 Listed ${esc(t.input)}`, file: `📄 Read ${esc(t.input)}`, find: `🔎 Looked for “${esc(t.input)}”` }[t.kind];
+    const inProject = { list: `📂 Listed ${esc(t.input)}`, file: `📄 Read ${esc(t.input)}`, find: `🔎 Looked for “${esc(t.input)}”`, change: `✏️ Change to ${esc(t.input || "a file")}` }[t.kind];
     const label = inProject || (t.kind === "search"
       ? `🔎 Searched “${esc(t.input)}”`
       : `📄 Read ${esc(t.detail && t.detail !== t.input ? t.detail : host(t.input) || t.input)}`);
@@ -1652,6 +1665,123 @@ function toolsEl(tools) {
     box.appendChild(det);
   }
   return box;
+}
+
+// Changes to the files of the chat's project folder (kept with the chat, by id).
+async function loadChanges(id) {
+  ui.changes = {};
+  ui.autoChanges = false;
+  if (!id) return;
+  const changes = {};
+  let auto = false;
+  try { for (const c of await invoke("chat_changes", { id })) changes[c.id] = c; } catch { /* shown as plain lines instead of cards */ }
+  try { auto = await invoke("auto_changes", { chatId: id }); } catch { /* asks first */ }
+  if (ui.chatId !== id) return; // another chat was opened meanwhile
+  ui.changes = changes;
+  ui.autoChanges = auto;
+}
+
+/// One change as a card: the file, what was removed (red) and added (green), and what became of it.
+/// Text from files is only ever put in as text.
+function changeCard(c, actions) {
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const card = el("div", `change ${["proposed", "applied", "rejected", "undone"].includes(c.status) ? c.status : ""}`);
+  const head = el("div", "change-head");
+  const name = el("span", "change-path", c.path);
+  name.title = c.path;
+  head.append(el("span", "change-kind", c.created ? "New file" : "Change"), name);
+  const counts = el("span", "change-counts");
+  counts.append(el("span", "plus", `+${c.added}`), el("span", "minus", `−${c.removed}`));
+  head.append(counts);
+  const state = { applied: "Applied", rejected: "Rejected", undone: "Undone" }[c.status];
+  if (state) head.append(el("span", "change-state", state));
+  card.append(head);
+  const det = el("details", "change-diff");
+  det.open = c.status === "proposed" || (c.status === "applied" && c.lines.length <= 40);
+  det.append(el("summary", "", `${c.lines.filter((l) => l.kind !== "~").length} lines`));
+  const pre = el("div", "diff");
+  for (const l of c.lines) {
+    if (l.kind === "~") { pre.append(el("div", "d-gap", l.text || "⋯")); continue; }
+    const row = el("div", l.kind === "+" ? "d-add" : l.kind === "-" ? "d-del" : "d-same");
+    row.append(el("span", "d-no", l.old ? String(l.old) : ""), el("span", "d-no", l.new ? String(l.new) : ""), el("span", "d-sign", l.kind === " " ? "" : l.kind === "-" ? "−" : "+"), el("span", "d-text", l.text));
+    pre.append(row);
+  }
+  if (c.cut) pre.append(el("div", "d-gap", "The change is longer than this card shows."));
+  det.append(pre);
+  card.append(det);
+  if (actions) card.append(actions);
+  return card;
+}
+
+/// The change cards of one answer, with what it changed in all.
+function changesEl(tools) {
+  const list = tools.filter((t) => t.kind === "change" && t.change).map((t) => ui.changes?.[t.change]).filter(Boolean);
+  if (!list.length) return null;
+  const box = document.createElement("div");
+  box.className = "changes";
+  const button = (label, title, run) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn small"; b.textContent = label; b.title = title; b.onclick = run; return b; };
+  for (const c of list) {
+    let actions = null;
+    if (c.status === "applied") {
+      actions = document.createElement("div");
+      actions.className = "change-actions";
+      actions.append(button("Undo", c.created ? "Remove the file this change created" : "Put the file back as it was before this change", () => undoChanges([c.id])));
+    }
+    box.append(changeCard(c, actions));
+  }
+  const applied = list.filter((c) => c.status === "applied");
+  if (applied.length) {
+    const files = (n) => `${n} file${n === 1 ? "" : "s"}`;
+    const edited = new Set(applied.filter((c) => !c.created).map((c) => c.path)).size, created = applied.filter((c) => c.created).length;
+    const sum = document.createElement("div");
+    sum.className = "changes-sum";
+    const text = document.createElement("span");
+    text.textContent = [edited ? `Changed ${files(edited)}` : "", created ? `${edited ? "created" : "Created"} ${files(created)}` : ""].filter(Boolean).join(", ");
+    sum.append(text);
+    // The latest first: a file changed twice goes back step by step.
+    if (applied.length > 1) sum.append(button("Undo all", "Take back every change this answer made", () => undoChanges(applied.map((c) => c.id).reverse())));
+    box.append(sum);
+  }
+  return box;
+}
+
+async function undoChanges(ids) {
+  if (ui.generating) { hint("Wait for the answer to finish first."); return; }
+  const chatId = ui.chatId;
+  const failed = [];
+  for (const changeId of ids) {
+    try { const c = await invoke("undo_change", { chatId, changeId }); if (ui.chatId === chatId) ui.changes[c.id] = c; }
+    catch (e) { failed.push(String(e)); } // the others are still undone
+  }
+  if (ui.chatId !== chatId) return;
+  renderMessages();
+  if (failed.length) hint(failed.length === 1 ? failed[0] : `${failed.length} changes could not be undone. The first: ${failed[0]}`, true); else clearHint();
+}
+
+/// A change the AI proposes, shown before anything is written.
+function askChange(el, ev) {
+  el.querySelector(".ask")?.remove();
+  const box = document.createElement("div");
+  box.className = "ask ask-change";
+  const row = document.createElement("div");
+  row.className = "ask-actions";
+  const answer = (allow, always) => { box.remove(); if (always) { ui.autoChanges = true; renderCodingLine(); } invoke("answer_search", { id: ev.id, allow, always }).catch(() => {}); };
+  const options = [["Apply", "btn small primary", true, false], ["Reject", "btn small", false, false]];
+  // A file of tool settings is always shown first, so "don't ask again" is not offered on it.
+  if (!ev.change.path.split("/").some((p) => p.startsWith("."))) options.splice(1, 0, ["Apply, and don't ask again in this chat", "btn small", true, true]);
+  for (const [label, cls, allow, always] of options) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = cls; b.textContent = label;
+    b.onclick = () => answer(allow, always);
+    row.appendChild(b);
+  }
+  const note = document.createElement("div");
+  note.className = "muted small";
+  note.textContent = ev.change.created ? "The AI wants to create this file in your project folder. Nothing is written until you apply it." : "The AI wants to change this file in your project folder. Nothing is written until you apply it.";
+  box.append(note, changeCard(ev.change, null), row);
+  el.appendChild(box);
+  box.scrollIntoView({ block: "nearest" });
+  // (The keyboard is not moved to it: Enter typed for something else must never apply a change.)
 }
 
 // Links open in the normal web browser, never inside the app (left or middle click).
@@ -1862,6 +1992,11 @@ $("#composer").onsubmit = async (e) => {
     } else if (ev.kind === "ask") {
       askSearch(el, ev);
       return;
+    } else if (ev.kind === "askChange") {
+      askChange(el, ev);
+      return;
+    } else if (ev.kind === "changed") {
+      ui.changes[ev.change.id] = ev.change;
     } else if (ev.kind === "switching") {
       // Another model is loading for this chat (model roles); replaced by the answer when it starts.
       const note = document.createElement("span");
@@ -1887,6 +2022,7 @@ $("#composer").onsubmit = async (e) => {
     ui.chatId = id;
     ui.chat = await invoke("get_chat", { id });
     ui.project = projectOf(ui.chat);
+    await loadChanges(id);
     renderCodingLine();
     renderMessages();
   } catch (err) {
@@ -2053,6 +2189,7 @@ async function createImage(text) {
     ui.chatId = id;
     ui.chat = await invoke("get_chat", { id });
     ui.project = projectOf(ui.chat);
+    await loadChanges(id);
     renderCodingLine();
     renderMessages();
   } catch (err) {
@@ -2118,14 +2255,27 @@ function renderCodingLine() {
     parts.push(sep());
     if (p) {
       const f = el("span", "proj", `📁 ${p.name}`);
-      f.title = `${p.folder}\nIn this chat the AI can list, read and search the files in this folder. It cannot change them or run anything, and web search is not used.`;
+      f.title = `${p.folder}\nIn this chat the AI can list, read and search the files in this folder, and propose changes to them: you see each change and decide whether it is applied. It cannot delete files or run anything, and web search is not used.`;
       const x = link("✕", "Remove the folder from this chat (the folder itself is not touched)", removeProject);
       x.classList.add("proj-x");
       x.setAttribute("aria-label", "Remove the project folder from this chat");
       parts.push(f, x);
+      if (ui.chatId) {
+        // Automatic approval: this chat only, and off again when Locruss is closed.
+        const chatId = ui.chatId, on = !!ui.autoChanges;
+        const auto = link(on ? "Changes: applied automatically" : "Changes: ask me first",
+          on ? "The AI's changes to files in this folder are applied at once and shown with Undo. Click to be asked before each change again."
+             : "You see every change the AI proposes and decide whether it is applied. Click to have changes applied at once in this chat (each still shown with Undo); off again when Locruss is closed.",
+          async () => { try {
+            if (!on && !(await confirmBox("Apply the AI's changes without asking, in this chat?\n\nEvery change to a file in the project folder is then written at once and shown with Undo. Text inside the project's files can mislead the AI, so use this only for a project you trust. It is off again when Locruss is closed.", "Apply without asking"))) return;
+            await invoke("set_auto_changes", { chatId, on: !on }); if (ui.chatId === chatId) { ui.autoChanges = !on; renderCodingLine(); } } catch (e) { hint(String(e), true); } });
+        auto.setAttribute("aria-pressed", String(on));
+        if (on) auto.classList.add("auto-on");
+        parts.push(sep(), auto);
+      }
       if (!coder) parts.push(sep(), link("Get a coding model", "A project folder needs a coding model. Opens Setup.", () => switchView("setup")));
     } else {
-      parts.push(link("📁 Add project folder", "Let the AI read the files of one project of yours in this chat. It cannot change them or run anything.", addProject));
+      parts.push(link("📁 Add project folder", "Let the AI read the files of one project of yours in this chat and propose changes to them, which you approve. It cannot delete files or run anything.", addProject));
     }
   } else {
     parts.push(el("span", "who", "answered by your chat model"));
@@ -2142,7 +2292,7 @@ $("#code-toggle").onclick = async () => {
   ui.coding = !ui.coding;
   renderCodeToggle();
   if (ui.chatId) {
-    try { await call("set_chat_coding", { id: ui.chatId, coding: ui.coding }); ui.chat.coding = ui.coding; } catch { /* shown */ }
+    try { await call("set_chat_coding", { id: ui.chatId, coding: ui.coding }); ui.chat.coding = ui.coding; if (!ui.coding) ui.autoChanges = false; } catch { /* shown */ }
   }
   $("#input").focus();
 };
@@ -2165,9 +2315,10 @@ async function addProject() {
       return;
     }
     if (picked) {
+      ui.autoChanges = false; // asked again for a new folder
       ui.project = picked;
       if (ui.chat) { ui.chat.project = picked.folder; ui.chat.coding = true; }
-      hint(`The AI can now read the files in “${picked.name}” in this chat. It cannot change them, and web search is not used here.`);
+      hint(`The AI can now read the files in “${picked.name}” in this chat and propose changes to them, which you approve. Web search is not used here.`);
     }
   } catch (err) {
     hint(String(err), true);
@@ -2183,7 +2334,8 @@ async function removeProject(quiet = false) {
     await invoke("clear_project", { chatId: ui.chatId });
     ui.project = null;
     if (ui.chat) delete ui.chat.project;
-    const read = (ui.chat?.messages || []).some((m) => (m.tools || []).some((t) => ["list", "file", "find"].includes(t.kind)));
+    const read = (ui.chat?.messages || []).some((m) => (m.tools || []).some((t) => ["list", "file", "find", "change"].includes(t.kind)));
+    ui.autoChanges = false; // it was given for that folder
     const note = read ? " Web search stays off in this chat, because it has read your files." : "";
     hint(`Project folder removed from this chat. The folder itself was not touched.${note}`);
   } catch (err) {

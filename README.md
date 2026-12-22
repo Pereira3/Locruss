@@ -63,9 +63,12 @@ Windows 10; the installer adds it only if it is missing.
   - **</> Code**: makes this chat a coding chat. A line above the message box shows which model answers: a
     coding model when one is installed (the one chosen in *Models for each task*, else the best one installed),
     otherwise your chat model. In that line, **Add project folder** links the folder of one project to the chat:
-    the AI can then list, read and search its files to answer questions about your code. It can only look inside
-    that folder and **cannot change files or run anything**; files that usually hold passwords or keys (such as
-    `.env`) are never read, web search is not used in such a chat (also after the folder is removed), and the chat shows every file it read and every search it made. A
+    the AI can then list, read and search its files to answer questions about your code, and **propose changes**
+    to them. Each change is shown as a card (removed lines in red, added lines in green) and **nothing is written
+    until you press Apply**; every applied change has **Undo**, because Locruss keeps a copy of the file as it
+    was. *Changes: ask me first* in that line can be switched to apply changes at once in that chat (off again
+    when Locruss is closed). It can only work inside that folder and **cannot delete files or run anything**;
+    files that usually hold passwords or keys (such as `.env`) are never read or written, web search is not used in such a chat (also after the folder is removed), and the chat shows every file it read and every search it made. A
     project folder needs a coding model. Check its answers against the code: local models make mistakes.
   - **🎨 Image**: your message becomes the description of a picture to create, or of a change to a picture (see
     *Creating and editing images*).
