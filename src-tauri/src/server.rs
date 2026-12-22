@@ -61,7 +61,7 @@ pub fn keep_engine_private(cmd: &mut tokio::process::Command) {
 }
 
 /// Whether an engine started without a sandbox is given this variable of Locruss's environment.
-/// On Linux, where there is no sandbox yet, only what programs and graphics drivers need: tokens,
+/// On Linux only what programs and graphics drivers need: tokens,
 /// keys and paths that other tools keep in the environment stay out of the engine's reach. (Not
 /// `LD_LIBRARY_PATH`: the engine's libraries are only ever its own, from its own folder.)
 pub fn engine_may_see(name: &str) -> bool {
@@ -166,10 +166,13 @@ pub struct Server {
 /// The running chat engine.
 enum Engine {
     Plain(Child),
-    /// In the Windows sandbox, with no network: it listens on a socket file, and `relay` passes
+    /// In the sandbox, with no network: it listens on a socket file, and `relay` passes
     /// connections on to it from a port Locruss itself holds on 127.0.0.1.
     #[cfg(windows)]
     Boxed { running: crate::sandbox::Running, relay: Arc<std::sync::atomic::AtomicBool>, dir: PathBuf },
+    /// (On Linux `child` is the sandbox's own program: when it ends, everything inside ends.)
+    #[cfg(target_os = "linux")]
+    Boxed { child: Child, relay: Arc<std::sync::atomic::AtomicBool>, dir: PathBuf },
 }
 
 impl Engine {
@@ -183,6 +186,12 @@ impl Engine {
             },
             #[cfg(windows)]
             Engine::Boxed { running, .. } => running.try_wait().map(|code| format!("exit code: {code:#x}")),
+            #[cfg(target_os = "linux")]
+            Engine::Boxed { child, .. } => match child.try_wait() {
+                Ok(Some(code)) => Some(code.to_string()),
+                Ok(None) => None,
+                Err(e) => Some(e.to_string()),
+            },
         }
     }
 
@@ -191,6 +200,8 @@ impl Engine {
             Engine::Plain(child) => child.id(),
             #[cfg(windows)]
             Engine::Boxed { running, .. } => Some(running.pid()),
+            #[cfg(target_os = "linux")]
+            Engine::Boxed { child, .. } => child.id(),
         }
     }
 
@@ -199,7 +210,7 @@ impl Engine {
     fn port_owner(&self) -> Option<u32> {
         match self {
             Engine::Plain(child) => child.id(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Engine::Boxed { .. } => Some(std::process::id()),
         }
     }
@@ -222,6 +233,12 @@ impl Engine {
                 let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
                 if multi { tokio::task::block_in_place(end) } else { end() }
             }
+            #[cfg(target_os = "linux")]
+            Engine::Boxed { child, relay, dir } => {
+                relay.store(true, Ordering::SeqCst);
+                let _ = child.kill().await;
+                let _ = fs::remove_dir_all(&*dir); // its socket file
+            }
         }
     }
 
@@ -235,22 +252,32 @@ impl Engine {
                 relay.store(true, Ordering::SeqCst);
                 running.terminate();
             }
+            #[cfg(target_os = "linux")]
+            Engine::Boxed { child, relay, .. } => {
+                relay.store(true, Ordering::SeqCst);
+                let _ = child.start_kill();
+            }
         }
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Engine::Boxed { relay, .. } = self {
             relay.store(true, Ordering::SeqCst); // the sandboxed engine itself ends with its handle
+        }
+        // (An engine that ended by itself leaves its socket file's folder.)
+        #[cfg(target_os = "linux")]
+        if let Engine::Boxed { dir, .. } = self {
+            let _ = fs::remove_dir_all(&*dir);
         }
     }
 }
 
 const SOCKET_FILE: &str = "e.sock";
 
-/// The first of these folders in which a socket file's address fits: Windows gives it 108 bytes,
+/// The first of these folders in which a socket file's address fits: the system gives it 108 bytes,
 /// and the path is written in UTF-8 (so letters outside plain English ones count for more).
 fn socket_folder(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|dir| dir.join(SOCKET_FILE).to_str().is_some_and(|p| p.len() <= 100)).cloned()
@@ -295,7 +322,7 @@ pub fn run_dir(paths: &Paths) -> PathBuf {
 /// Passes each connection made to Locruss's port on 127.0.0.1 on to the sandboxed engine's socket
 /// file, until told to stop. Only connections whose first request may pass (see `may_pass`) get
 /// through; nothing is changed on the way, and the engine still asks for the key itself.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn relay(listener: std::net::TcpListener, sock: PathBuf, key: String, stop: Arc<std::sync::atomic::AtomicBool>) {
     // Without this the wait below could not be ended: better no engine than a port left open.
     if listener.set_nonblocking(true).is_err() {
@@ -329,7 +356,6 @@ fn relay(listener: std::net::TcpListener, sock: PathBuf, key: String, stop: Arc<
     }
 }
 
-#[cfg(windows)]
 /// Whether the first request of a connection may be passed on to the sandboxed engine: it carries
 /// the key, or it is the health check (which Locruss sends without the key), addressed to
 /// 127.0.0.1 itself, and does not come from a web page. So a page in a browser can never talk to an engine that a model file has taken over.
@@ -346,7 +372,7 @@ fn may_pass(head: &str, key: &str, port: u16) -> bool {
     has_key || (!from_page && by_address && (first == "GET /health HTTP/1.1" || first == "GET /health HTTP/1.0"))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn pass_on(mut client: std::net::TcpStream, sock: &Path, key: &str, port: u16) -> std::io::Result<()> {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpStream};
@@ -356,9 +382,11 @@ fn pass_on(mut client: std::net::TcpStream, sock: &Path, key: &str, port: u16) -
     client.set_read_timeout(Some(Duration::from_secs(15)))?;
     let mut head: Vec<u8> = Vec::new();
     let mut buf = [0u8; 4096];
+    // (One limit for all of them, so a connection can't be held open a byte at a time.)
+    let began = Instant::now();
     let end = loop {
         let n = client.read(&mut buf)?;
-        if n == 0 {
+        if n == 0 || began.elapsed() > Duration::from_secs(15) {
             return Ok(());
         }
         head.extend_from_slice(&buf[..n]);
@@ -374,6 +402,12 @@ fn pass_on(mut client: std::net::TcpStream, sock: &Path, key: &str, port: u16) -
         return Ok(());
     }
     client.set_read_timeout(None)?;
+    // The folder is the engine's to write in: only its socket itself is connected to, never a
+    // link it put there.
+    #[cfg(unix)]
+    if !fs::symlink_metadata(sock).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
+        return Ok(());
+    }
     let engine = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
     engine.connect(&socket2::SockAddr::unix(sock)?)?;
     let mut engine: TcpStream = engine.into(); // only read, written and closed: the same for any stream socket
@@ -455,10 +489,10 @@ impl Server {
         self.boxed.lock().unwrap().clone()
     }
 
-    /// Starts the engine in the Windows sandbox, listening on a socket file, with a port of
+    /// Starts the engine in the sandbox, listening on a socket file, with a port of
     /// Locruss's own on 127.0.0.1 that passes connections on to it. The reason is given when the
     /// sandbox can't be used on this PC (the engine is then started the ordinary way).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     async fn start_boxed(&self, paths: &Paths, a: &StartArgs, args: &[std::ffi::OsString], key: &str, log: &fs::File) -> std::result::Result<(Engine, u16), String> {
         // A folder of this Locruss window's own (a second window has its own), emptied for each start:
         // in the data folder, or in the user's temporary folder when the data folder's path is too long
@@ -489,7 +523,7 @@ impl Server {
     }
 
     /// Makes the folder for one start's socket file; an error when it is already there.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn new_socket_folder(&self, paths: &Paths, own: &str) -> std::io::Result<PathBuf> {
         let mut places = vec![run_dir(paths).join(own), std::env::temp_dir().join(format!("locruss-engine-{own}"))];
         // Test builds only: as if the data folder's path were too long.
@@ -505,6 +539,41 @@ impl Server {
         // Made new by this call: it fails if something is already there.
         fs::create_dir(&dir)?;
         Ok(dir)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn start_in(&self, paths: &Paths, a: &StartArgs, args: &[std::ffi::OsString], key: &str, log: &fs::File, dir: &Path) -> std::result::Result<(Engine, u16), String> {
+        let sock = dir.join(SOCKET_FILE);
+        crate::images::sandbox_works(paths, &a.engine, dir).await?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let mut all: Vec<std::ffi::OsString> = args.to_vec();
+        all.push("--host".into());
+        all.push(sock.clone().into());
+        // What it may read: its own program files and the model's files, nothing else in the data folder.
+        let engine_dir = paths.engines().join(&a.engine.id);
+        let mut readable: Vec<&Path> = vec![&engine_dir, &a.model_path];
+        if let Some(p) = &a.mmproj {
+            readable.push(p);
+        }
+        let line = crate::linux::engine_sandbox(&a.engine.server_exe(), &all, &a.engine.bin_dir, &readable, dir)?;
+        let mut cmd = Command::new(&line[0]);
+        // Its whole environment; the key passes through it rather than the command line, which
+        // other programs can read.
+        cmd.args(&line[1..]).env_clear().envs(crate::linux::sandbox_env()).env("LLAMA_API_KEY", key);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
+            .stderr(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
+            .kill_on_drop(true);
+        let child = spawn_engine(cmd).map_err(|e| format!("cannot start the sandbox: {e}"))?;
+        // From here on a model file is read inside the sandbox: this engine is never run outside it again.
+        self.sandboxed_once.store(true, Ordering::SeqCst);
+        crate::engine::note_sandbox_proven(paths, &a.engine.id);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let relay_key = key.to_string();
+        std::thread::spawn(move || relay(listener, sock, relay_key, flag));
+        Ok((Engine::Boxed { child, relay: stop, dir: dir.to_path_buf() }, port))
     }
 
     #[cfg(windows)]
@@ -678,11 +747,11 @@ impl Server {
             args.push(p.clone().into());
         }
 
-        // Inside a Windows sandbox with no network whenever the engine works the same in there. It
+        // Inside a sandbox with no network whenever the engine works the same in there. It
         // then listens on a socket file, and Locruss passes connections on from a port of its own.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let boxed = self.start_boxed(paths, a, &args, &key, &log).await;
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let boxed: std::result::Result<(Engine, u16), String> = Err(crate::NO_SANDBOX_HERE.into());
         {
             use std::io::Write;
@@ -696,7 +765,7 @@ impl Server {
             Ok(started) => started,
             Err(why) if self.sandboxed_once.load(Ordering::SeqCst) || crate::engine::sandbox_proven(paths, &a.engine.id) => {
                 *self.boxed.lock().unwrap() = None; // nothing was started
-                bail!("The engine could not be started in the Windows sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the engine in Setup and install it again.");
+                bail!("The engine could not be started in the sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the engine in Setup and install it again.");
             }
             Err(why) => {
                 // Never without the sandbox unless the user was told what that means and agreed.

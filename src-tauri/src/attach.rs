@@ -45,7 +45,7 @@ const TEXT_EXT: &[&str] = &[
     "cs", "rb", "php", "swift", "sh", "bash", "ps1", "bat", "cmd", "sql", "r", "lua", "pl", "tex", "srt", "vtt", "rst",
 ];
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
     /// Random id; also the folder name.
@@ -63,6 +63,44 @@ pub struct Attachment {
     /// The pages the user chose to send, such as "1-3, 7" (empty = all of them).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub selected: String,
+    /// A page of a scanned PDF, added as an image: the scan it is from (its other pages can be
+    /// chosen while it is not sent), the page's number and how many pages the scan has.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scan: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub scan_page: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub scan_pages: usize,
+    /// A document that holds pictures (Word, Excel, PowerPoint, OpenDocument): how many, so the
+    /// user can add them as images while it is not sent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pictures: usize,
+}
+
+/// Where the files of scans and of documents with pictures are on this PC, while their
+/// attachments are not sent: other pages, or the pictures, are read from the file again. Kept
+/// here and never given to the window (which only knows the key). A document's entry goes when
+/// its attachment is removed or sent; a scan's is of no use once none of its pages is pending.
+static SOURCES: std::sync::Mutex<Vec<(String, PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn remember_source(key: &str, path: &Path, name: &str) {
+    let mut all = SOURCES.lock().unwrap();
+    // (A few are enough: the latest ones the user attached.)
+    if all.len() >= 40 {
+        all.remove(0);
+    }
+    all.push((key.to_string(), path.to_path_buf(), name.to_string()));
+}
+
+fn source_of(key: &str) -> Option<(PathBuf, String)> {
+    let (path, name) = SOURCES.lock().unwrap().iter().find(|(k, _, _)| k == key).map(|(_, p, n)| (p.clone(), n.clone()))?;
+    // Read again only while it is still a file of a size Locruss takes (it may have changed since).
+    fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= MAX_DOC_BYTES)?;
+    Some((path, name))
+}
+
+fn forget_source(key: &str) {
+    SOURCES.lock().unwrap().retain(|(k, _, _)| k != key);
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -118,6 +156,7 @@ fn display_name(name: &str) -> String {
 /// Removes every attachment that was added but never sent. Called when the app starts (the list of
 /// unsent attachments doesn't survive a restart, so nothing there is needed any more).
 pub fn clear_pending(paths: &Paths) {
+    SOURCES.lock().unwrap().clear();
     let root = pending_root(paths);
     if root.exists() && !crate::paths::is_link(&root) {
         let _ = fs::remove_dir_all(&root);
@@ -137,6 +176,7 @@ fn clean_pending(paths: &Paths) {
 }
 
 /// Where an attachment's content comes from.
+#[derive(Clone)]
 enum Source {
     /// A file on this PC: copied in small pieces, never loaded whole into Locruss's memory.
     File(PathBuf),
@@ -207,6 +247,10 @@ fn sniff(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"PK\x03\x04") {
         return Some("zip");
     }
+    // The container of Word, Excel and PowerPoint files from before 2007 (.doc, .xls, .ppt).
+    if b.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        return Some("office97");
+    }
     None
 }
 
@@ -217,6 +261,10 @@ async fn add_from(paths: &Paths, name: &str, src: Source, head: &[u8], len: u64)
     let id = new_id()?;
     let dir = pending_root(paths).join(&id);
     fs::create_dir_all(&dir)?;
+    let from = match &src {
+        Source::File(path) => Some(path.clone()),
+        Source::Bytes(_) => None,
+    };
     let result = process(name, &ext, kind, src, len, &dir).await;
     if result.is_err() {
         let _ = fs::remove_dir_all(&dir);
@@ -224,23 +272,41 @@ async fn add_from(paths: &Paths, name: &str, src: Source, head: &[u8], len: u64)
     let (kind, chars) = result?;
     if kind == "pages" {
         // A scanned PDF: each page picture becomes an image attachment of its own.
-        let pages = split_pages(paths, name, &dir);
+        let scan = new_id()?;
+        let pages = split_pages(paths, name, &dir, &scan, "page");
         let _ = fs::remove_dir_all(&dir);
+        if let (Ok(_), Some(path)) = (&pages, &from) {
+            remember_source(&scan, path, name);
+        }
         return pages;
     }
-    // The text of a PDF with several pages is also kept page by page, so the user can choose pages.
+    // The text of a PDF or Word file with several pages is also kept page by page, so the user can choose pages.
     let pages = fs::read_to_string(dir.join("pages.txt")).map(|t| t.split(PAGE_BREAK).count()).unwrap_or(0);
-    let attachment = Attachment { id, name: name.to_string(), kind: kind.into(), chars, pages, selected: String::new() };
+    // Pictures inside the document can be added afterwards, when Locruss still knows the file.
+    let pictures = match &from {
+        Some(path) => {
+            let n = fs::read_to_string(dir.join("pictures.txt")).ok().and_then(|t| t.trim().parse::<usize>().ok()).unwrap_or(0);
+            if n > 0 {
+                remember_source(&id, path, name);
+            }
+            n
+        }
+        None => 0,
+    };
+    let _ = fs::remove_file(dir.join("pictures.txt"));
+    let attachment = Attachment { id, name: name.to_string(), kind: kind.into(), chars, pages, pictures, ..Default::default() };
     write_atomic(&dir.join("meta.json"), serde_json::to_string(&attachment)?.as_bytes())?;
     let thumb = (kind == "image").then(|| data_url(&dir.join("thumb.png"))).transpose()?;
     Ok(vec![Added { attachment, thumb, note: None }])
 }
 
-/// The page pictures the helper made from a scanned PDF (`page-01.png`, `page-01-thumb.png`, … and
-/// `pages.txt` = "pictures made, pages in the PDF"), each stored as an image attachment.
-fn split_pages(paths: &Paths, name: &str, dir: &Path) -> Result<Vec<Added>> {
+/// The pictures the helper made (`page-01.png`, `page-01-thumb.png`, … and `pages.txt` =
+/// "pictures made, how many there are in all, then the number of each one"), each stored as an
+/// image attachment. `what` is "page" for the pages of a scanned PDF (`scan` then names the
+/// scan they belong to) or "picture" for the pictures inside a document.
+fn split_pages(paths: &Paths, name: &str, dir: &Path, scan: &str, what: &str) -> Result<Vec<Added>> {
     let mut made: Vec<PathBuf> = Vec::new();
-    let pages = split_pages_into(paths, name, dir, &mut made);
+    let pages = split_pages_into(paths, name, dir, scan, what, &mut made);
     if pages.is_err() {
         // Nothing half-added stays behind.
         for d in made {
@@ -250,10 +316,14 @@ fn split_pages(paths: &Paths, name: &str, dir: &Path) -> Result<Vec<Added>> {
     pages
 }
 
-fn split_pages_into(paths: &Paths, name: &str, dir: &Path, folders: &mut Vec<PathBuf>) -> Result<Vec<Added>> {
+fn split_pages_into(paths: &Paths, name: &str, dir: &Path, scan: &str, what: &str, folders: &mut Vec<PathBuf>) -> Result<Vec<Added>> {
     let counts = fs::read_to_string(dir.join("pages.txt")).unwrap_or_default();
     let mut numbers = counts.split_whitespace().filter_map(|n| n.parse::<usize>().ok());
     let (made, total) = (numbers.next().unwrap_or(0).min(MAX_SCAN_PAGES), numbers.next().unwrap_or(0));
+    // Which page each picture is (1, 2, 3… when the helper does not say).
+    let which: Vec<usize> = numbers.take(made).collect();
+    // (The numbers are the helper's: kept within what a document can have.)
+    let total = total.max(made).max(which.iter().copied().max().unwrap_or(0)).min(100_000);
     let mut out = Vec::new();
     for k in 1..=made {
         let id = new_id()?;
@@ -266,20 +336,120 @@ fn split_pages_into(paths: &Paths, name: &str, dir: &Path, folders: &mut Vec<Pat
             let _ = fs::remove_dir_all(&page_dir);
             break;
         }
-        let attachment = Attachment { id, name: format!("{name} · page {k} of {}", total.max(made)), kind: "image".into(), chars: 0, pages: 0, selected: String::new() };
+        let number = which.get(k - 1).copied().filter(|n| *n >= 1).unwrap_or(k);
+        let mut attachment = Attachment { id, name: format!("{name} · {what} {number} of {total}"), kind: "image".into(), ..Default::default() };
+        if what == "page" {
+            (attachment.scan, attachment.scan_page, attachment.scan_pages) = (scan.to_string(), number, total);
+        }
         write_atomic(&page_dir.join("meta.json"), serde_json::to_string(&attachment)?.as_bytes())?;
         let thumb = Some(data_url(&page_dir.join("thumb.png"))?);
         out.push(Added { attachment, thumb, note: None });
     }
     if out.is_empty() {
-        bail!("{name} contains no text Locruss can read");
+        bail!("{name} contains no {what}s Locruss can turn into images");
     }
-    out[0].note = Some(if out.len() < total {
-        format!("{name} is a scan (pictures of pages, no text): its first {} of {total} pages were added as images. A model that can see images is needed to read them.", out.len())
-    } else {
-        format!("{name} is a scan (pictures of pages, no text): its pages were added as images. A model that can see images is needed to read them.")
-    });
+    if what == "page" {
+        out[0].note = Some(if out.len() < total {
+            format!("{name} is a scan (pictures of pages, no text): {} of its {total} pages were added as images (the button beside the first one chooses other pages). A model that can see images is needed to read them.", out.len())
+        } else {
+            format!("{name} is a scan (pictures of pages, no text): its pages were added as images. A model that can see images is needed to read them.")
+        });
+    }
     Ok(out)
+}
+
+/// The names of the page pictures a helper run may leave.
+fn picture_results() -> Vec<String> {
+    let mut all: Vec<String> = vec!["pages.txt".into()];
+    all.extend((1..=MAX_SCAN_PAGES).flat_map(|k| [format!("page-{k:02}.png"), format!("page-{k:02}-thumb.png")]));
+    all
+}
+
+/// Turns pages of a scanned PDF into pictures in `dir` (`pages`: which ones; none = the first
+/// ones). Each page is drawn the way a PDF viewer would; if that fails, the picture stored for
+/// the page is taken out instead (which works for simple scans only). Each attempt is a helper
+/// run of its own, so one that fails leaves nothing behind.
+async fn scan_pictures(src: &Source, dir: &Path, pages: &[usize]) -> bool {
+    let list = pages.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+    for op in ["pdfdraw", "pdfpics"] {
+        for f in picture_results() {
+            let _ = fs::remove_file(dir.join(f));
+        }
+        let made = run_sandboxed_with(&format!("{op}:{list}"), src.clone(), dir, &[], &picture_results()).await;
+        if made.is_ok() && dir.join("page-01.png").exists() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Other pages of a scanned PDF whose first pages were added (and not sent yet): `selection` is
+/// what the user typed ("11-20"; empty = the first pages again), `room` how many images still
+/// fit in the message once the scan's present pages are taken out. The scan's present page
+/// attachments are replaced by the new ones.
+pub async fn set_scan_pages(paths: &Paths, scan: &str, selection: &str, room: usize) -> Result<Vec<Added>> {
+    let (path, name) = source_of(scan).filter(|_| valid_id(scan)).context("Locruss no longer has this scan's file at hand: attach it again to choose other pages")?;
+    let current = pending_of_scan(paths, scan);
+    let total = current.iter().map(|(_, a)| a.scan_pages).max().context("this scan's pages are not attached any more: attach it again")?;
+    if selection.chars().count() > 200 {
+        bail!("that list of pages is too long");
+    }
+    let room = room.min(MAX_SCAN_PAGES);
+    let chosen = if selection.trim().is_empty() { (1..=total.min(room)).collect() } else { parse_pages(selection, total)? };
+    if chosen.is_empty() || chosen.len() > room {
+        bail!("At most {room} pages of this scan fit in the message ({} were chosen). Choose fewer, or send them in several messages.", chosen.len());
+    }
+    let id = new_id()?;
+    let dir = pending_root(paths).join(&id);
+    fs::create_dir_all(&dir)?;
+    let added = if scan_pictures(&Source::File(path), &dir, &chosen).await {
+        split_pages(paths, &name, &dir, scan, "page")
+    } else {
+        Err(anyhow!("those pages of {name} could not be turned into pictures"))
+    };
+    let _ = fs::remove_dir_all(&dir);
+    let mut added = added?;
+    // The earlier pages go only now that the new ones are there.
+    let fresh: Vec<&str> = added.iter().map(|a| a.attachment.id.as_str()).collect();
+    for (old, _) in current.iter().filter(|(d, _)| !fresh.iter().any(|f| d.ends_with(f))) {
+        let _ = fs::remove_dir_all(old);
+    }
+    added[0].note = None;
+    Ok(added)
+}
+
+/// The pending page attachments of one scan: their folders and what they are.
+fn pending_of_scan(paths: &Paths, scan: &str) -> Vec<(PathBuf, Attachment)> {
+    let Ok(entries) = fs::read_dir(pending_root(paths)) else { return vec![] };
+    entries
+        .flatten()
+        .filter(|e| !crate::paths::is_link(&e.path()))
+        .filter_map(|e| Some((e.path(), serde_json::from_str::<Attachment>(&fs::read_to_string(e.path().join("meta.json")).ok()?).ok()?)))
+        .filter(|(_, a)| !a.scan.is_empty() && a.scan == scan)
+        .collect()
+}
+
+/// The pictures inside an attached document (not sent yet), added as image attachments: at
+/// most `room` of them, the largest first being of no concern (they come in the file's order).
+pub async fn add_pictures(paths: &Paths, id: &str, room: usize) -> Result<Vec<Added>> {
+    // Only for a document that is still attached and not sent.
+    let still = valid_id(id) && pending(paths, &[id.to_string()]).is_ok_and(|list| list.iter().any(|a| a.pictures > 0));
+    let (path, name) = source_of(id).filter(|_| still).context("Locruss no longer has this document's file at hand: attach it again to add its pictures")?;
+    let room = room.min(MAX_SCAN_PAGES);
+    if room == 0 {
+        bail!("At most {MAX_PER_MESSAGE} attachments per message: remove one to add pictures.");
+    }
+    let work = new_id()?;
+    let dir = pending_root(paths).join(&work);
+    fs::create_dir_all(&dir)?;
+    let made = run_sandboxed_with(&format!("pictures:{room}"), Source::File(path), &dir, &[], &picture_results()).await;
+    let added = match made {
+        Ok(()) if dir.join("page-01.png").exists() => split_pages(paths, &name, &dir, "", "picture"),
+        Ok(()) => Err(anyhow!("{name} holds no pictures Locruss can read (they may be drawings, or very small)")),
+        Err(e) => Err(e.context(format!("the pictures of {name} could not be read"))),
+    };
+    let _ = fs::remove_dir_all(&dir);
+    added
 }
 
 /// Runs the helper on the content in a temporary `work` folder (the only folder the sandbox may use),
@@ -301,12 +471,17 @@ async fn run_sandboxed_with(op: &str, src: Source, dir: &Path, results: &[&str],
             // sandbox's access). Read with care: the helper may have been taken over by the file.
             let bytes = read_result(&work.join(f), if f.ends_with(".txt") { MAX_CHARS as u64 * 4 } else { 64 << 20 })
                 .with_context(|| format!("the file reader produced no usable {f}"))?;
+            if f.ends_with(".png") && !is_plain_png(&bytes) {
+                bail!("the file reader produced no usable {f}");
+            }
             fs::write(dir.join(f), bytes)?;
         }
         for f in optional {
-            let max = if f.contains("thumb") { 2 << 20 } else if f.ends_with(".txt") { 64 } else { 64 << 20 };
-            if let Ok(bytes) = read_result(&work.join(f), max) {
-                fs::write(dir.join(f), bytes)?;
+            let max = if f.contains("thumb") { 2 << 20 } else if f.ends_with(".txt") { 256 } else { 64 << 20 };
+            if let Ok(bytes) = read_result(&work.join(f), max).map(|b| if f.ends_with(".png") && !is_plain_png(&b) { Vec::new() } else { b }) {
+                if !bytes.is_empty() {
+                    fs::write(dir.join(f), bytes)?;
+                }
             }
         }
         anyhow::Ok(())
@@ -320,6 +495,16 @@ async fn run_sandboxed_with(op: &str, src: Source, dir: &Path, results: &[&str],
 
 /// Reads a file the sandboxed helper wrote, refusing anything but a plain file: no links of any kind
 /// (it is opened without following them, and must have a single name) and at most `max` bytes.
+/// Whether what the helper left as a picture is a PNG of a size Locruss itself would make: the
+/// helper may have been taken over by the file, and the picture goes on to the window, the
+/// engine and the PC's own viewer.
+fn is_plain_png(bytes: &[u8]) -> bool {
+    let side = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        && bytes.get(12..16) == Some(b"IHDR")
+        && matches!((side(16), side(20)), (Some(w), Some(h)) if (1..=8192).contains(&w) && (1..=8192).contains(&h))
+}
+
 fn read_result(path: &Path, max: u64) -> Result<Vec<u8>> {
     use std::io::Read;
     let file = open_plain(path)?;
@@ -385,37 +570,39 @@ async fn process(name: &str, ext: &str, kind: Option<&str>, src: Source, len: u6
             run_sandboxed("image", src, dir, &["image.png", "thumb.png"]).await.with_context(|| format!("{name} could not be read as an image"))?;
             Ok(("image", 0))
         }
-        (Some("pdf"), _) | (Some("zip"), "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp") => {
+        (Some("pdf"), _) | (Some("zip"), "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp") | (Some("office97"), _) => {
             if len > MAX_DOC_BYTES {
                 return Err(too_big(MAX_DOC_BYTES));
             }
             let op = match ext {
                 _ if kind == Some("pdf") => "pdf",
+                // Word, Excel or PowerPoint from before 2007: the helper tells them apart itself.
+                _ if kind == Some("office97") => "office97",
                 "xlsx" => "xlsx",
                 "pptx" => "pptx",
                 "odt" | "ods" | "odp" => "odf",
                 _ => "docx",
             };
-            // A PDF with no text may be a scan: the helper then also saves pictures of its first pages.
-            let mut pages: Vec<String> = vec!["pages.txt".into()];
-            pages.extend((1..=MAX_SCAN_PAGES).flat_map(|k| [format!("page-{k:02}.png"), format!("page-{k:02}-thumb.png")]));
-            let optional = if op == "pdf" { pages.as_slice() } else { &[] };
-            run_sandboxed_with(op, src, dir, &["text.txt"], optional).await.with_context(|| format!("the text of {name} could not be read"))?;
-            if op == "pdf" {
-                // A PDF with text: the page pictures and counts of a scan are not used, so they are not
-                // kept either (a helper taken over by the file could have left them). `pages.txt` is
-                // then only ever the copy `keep_pdf_pages` writes.
-                if fs::read_to_string(dir.join("text.txt"))?.trim().is_empty() {
-                    fs::write(dir.join("text.txt"), "")?; // "no text" is always exactly empty
-                } else {
-                    for f in optional {
-                        let _ = fs::remove_file(dir.join(f));
-                    }
-                }
+            // How many pictures a document holds (they can be added as images afterwards).
+            let optional: Vec<String> = if matches!(op, "pdf" | "office97") { vec![] } else { vec!["pictures.txt".into()] };
+            run_sandboxed_with(op, src.clone(), dir, &["text.txt"], &optional).await.with_context(|| format!("the text of {name} could not be read"))?;
+            // Kept page by page when the text has several pages (a PDF, or a Word file that says
+            // where its pages end), so the user can choose pages. "No text" is always exactly empty.
+            if fs::read_to_string(dir.join("text.txt"))?.trim().is_empty() {
+                fs::write(dir.join("text.txt"), "")?;
+            }
+            if matches!(op, "pdf" | "docx" | "office97") {
                 keep_pdf_pages(dir)?;
+            } else {
+                // Only a paged document's text may hold page breaks.
+                let text = fs::read_to_string(dir.join("text.txt"))?;
+                if text.contains(PAGE_BREAK) {
+                    fs::write(dir.join("text.txt"), text.replace(PAGE_BREAK, " "))?;
+                }
             }
             let chars = fs::read_to_string(dir.join("text.txt"))?.chars().count();
-            if chars == 0 && dir.join("page-01.png").exists() {
+            // A PDF with no text may be a scan: its first pages are then turned into pictures.
+            if chars == 0 && op == "pdf" && scan_pictures(&src, dir, &[]).await {
                 return Ok(("pages", 0));
             }
             if chars == 0 {
@@ -452,7 +639,7 @@ async fn process(name: &str, ext: &str, kind: Option<&str>, src: Source, len: u6
         }
         _ if IMAGE_EXT.contains(&ext) => bail!("{name} is not a valid image"),
         _ => bail!(
-            "{name}: this kind of file isn't supported. Locruss reads text and code files, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument (.odt, .ods, .odp) and images \
+            "{name}: this kind of file isn't supported. Locruss reads text and code files, PDF, Word (.docx, .doc), Excel (.xlsx, .xls), PowerPoint (.pptx, .ppt), OpenDocument (.odt, .ods, .odp) and images \
              (PNG, JPEG, GIF, WebP, BMP)"
         ),
     }
@@ -487,6 +674,7 @@ pub fn commit(paths: &Paths, chat_id: &str, ids: &[String]) -> Result<Vec<Attach
     // All or nothing: check every one first, and if a move fails, put the moved ones back, so a
     // failed send leaves them all ready to send again.
     let out = pending(paths, ids)?;
+    ids.iter().for_each(|id| forget_source(id));
     let root = files_root(paths, chat_id)?;
     fs::create_dir_all(&root)?;
     let mut moved: Vec<&String> = Vec::new();
@@ -535,7 +723,7 @@ fn parse_pages(selection: &str, total: usize) -> Result<Vec<usize>> {
         let (Ok(a), Ok(b)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>()) else {
             bail!("\"{part}\" is not a page or a range of pages. Write for example: 1-5, 8");
         };
-        if a == 0 || b < a || b > total {
+        if a == 0 || b < a || b > total || total > 100_000 {
             bail!("\"{part}\" is outside this document, which has pages 1 to {total}");
         }
         out.extend(a..=b);
@@ -569,7 +757,7 @@ pub fn set_pages(paths: &Paths, id: &str, selection: &str) -> Result<Attachment>
         bail!("unknown attachment");
     }
     let mut a: Attachment = serde_json::from_str(&fs::read_to_string(dir.join("meta.json"))?)?;
-    let text = fs::read_to_string(dir.join("pages.txt")).ok().filter(|_| a.pages > 1).context("pages can only be chosen for a PDF with several pages of text")?;
+    let text = fs::read_to_string(dir.join("pages.txt")).ok().filter(|_| a.pages > 1).context("pages can only be chosen for a document with several pages of text")?;
     let all: Vec<&str> = text.split(PAGE_BREAK).map(str::trim_end).collect();
     if selection.chars().count() > 200 {
         bail!("that list of pages is too long");
@@ -592,6 +780,7 @@ pub fn discard(paths: &Paths, id: &str) -> Result<()> {
     if !valid_id(id) {
         bail!("unknown attachment");
     }
+    forget_source(id);
     let dir = pending_root(paths).join(id);
     if dir.exists() && !crate::paths::is_link(&dir) {
         fs::remove_dir_all(dir)?;
@@ -762,11 +951,121 @@ async fn run_worker_exe(exe: &Path, op: &str, input: &Path, out_dir: &Path) -> R
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = input; // the helper finds it under the name the sandbox gives its folder
+        let (exe, op, out) = (exe.to_path_buf(), op.to_string(), out_dir.to_path_buf());
+        // No sandbox, no reading: the file is refused rather than opened without protection.
+        let refused = |why: String| anyhow!("Locruss couldn't start its protected file reader on this PC ({why}), so PDF, Office and image files can't be attached here; text files still work");
+        let code = tokio::task::spawn_blocking(move || {
+            linux_sandbox_works(&exe)?;
+            linux_sandbox_run(&exe, &op, &out, WORKER_TIMEOUT)
+        })
+        .await?
+        .map_err(refused)?;
+        let error_file = out_dir.join("error.txt");
+        let message = open_plain(&error_file).ok().map(|f| {
+            use std::io::Read;
+            let mut b = Vec::new();
+            let _ = f.take(16 * 1024).read_to_end(&mut b);
+            String::from_utf8_lossy(&b).to_string()
+        });
+        let _ = fs::remove_file(&error_file);
+        match code {
+            None => bail!("reading it took too long"),
+            Some(0) => Ok(()),
+            Some(code) => {
+                let msg: String = message.as_deref().unwrap_or("").lines().last().unwrap_or("").chars().take(300).collect();
+                bail!(if msg.is_empty() { format!("it needs more memory than Locruss allows for reading one file, or it is damaged (code {code})") } else { msg })
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (exe, op, input, out_dir);
-        bail!("reading this kind of file is only supported on Windows for now")
+        bail!("reading this kind of file is not supported on this system yet")
     }
+}
+
+/// The Linux sandbox of the file reader, made with bubblewrap (`bwrap`, which most desktops have
+/// for their own app sandboxes). Inside it the helper has: no network, no other programs in
+/// sight, the system's program files read-only (`/usr`), its own program file, and one folder to
+/// work in. None of the user's files, no `/etc`, no settings, an empty environment. It ends
+/// with Locruss, and a memory limit stops a file that would take too much.
+/// Returns the helper's exit code, or None when it ran out of time.
+#[cfg(target_os = "linux")]
+fn linux_sandbox_run(exe: &Path, op: &str, work: &Path, limit: Duration) -> std::result::Result<Option<i32>, String> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(crate::linux::bwrap()?);
+    cmd.args(["--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL"]);
+    cmd.args(crate::linux::system_binds());
+    // Started from an AppImage: the libraries Locruss came with are in its own folder.
+    if let Some(libs) = std::env::var_os("APPDIR").map(|d| Path::new(&d).join("usr/lib")).filter(|l| l.is_absolute() && l.is_dir() && exe.starts_with(l.parent().and_then(Path::parent).unwrap_or(l))) {
+        cmd.arg("--ro-bind").arg(&libs).arg(&libs).arg("--setenv").arg("LD_LIBRARY_PATH").arg(&libs);
+    }
+    cmd.arg("--ro-bind").arg(exe).arg("/locruss");
+    cmd.arg("--bind").arg(work).arg("/work");
+    cmd.args(["--dev", "/dev", "--tmpfs", "/tmp", "--chdir", "/work", "--", "/locruss", "--locruss-worker", op, "/work/input", "/work"]);
+    cmd.env_clear().stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    // Memory: a limit on the address space, set before the sandbox starts and kept by all it starts.
+    // (Higher than the Windows limit on memory in use: the program's own libraries count here.)
+    let cap = (WORKER_MEMORY as u64).saturating_mul(2);
+    unsafe {
+        cmd.pre_exec(move || {
+            let lim = libc::rlimit { rlim_cur: cap as libc::rlim_t, rlim_max: cap as libc::rlim_t };
+            if libc::setrlimit(libc::RLIMIT_AS, &lim) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &none); // no memory dump of a file being read
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("bubblewrap could not be started: {e}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // Not started at all (the sandbox itself failed): said with bubblewrap's own words.
+                let mut said = String::new();
+                if let Some(mut err) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = (&mut err).take(2000).read_to_string(&mut said);
+                }
+                if let Some(line) = said.lines().find(|l| l.starts_with("bwrap:")) {
+                    return Err(crate::linux::not_made(line));
+                }
+                // (Ended by a signal: most often the memory limit.)
+                return Ok(Some(status.code().unwrap_or(137)));
+            }
+            Ok(None) if started.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// Whether the sandbox can be made on this PC, found out once while Locruss is open by starting
+/// the helper in it to do nothing (some systems forbid ordinary programs to make one).
+#[cfg(target_os = "linux")]
+fn linux_sandbox_works(exe: &Path) -> std::result::Result<(), String> {
+    static WORKS: std::sync::OnceLock<std::result::Result<(), String>> = std::sync::OnceLock::new();
+    WORKS
+        .get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("locruss-sandbox-check-{}", new_id().map_err(|e| e.to_string())?));
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let outcome = linux_sandbox_run(exe, "ready", &dir, Duration::from_secs(20));
+            let _ = fs::remove_dir_all(&dir);
+            match outcome? {
+                Some(0) => Ok(()),
+                other => Err(format!("its test run ended with {other:?}")),
+            }
+        })
+        .clone()
 }
 
 /// The helper process itself: `--locruss-worker <op> <input> <output folder>`. Returns the exit code.
@@ -790,16 +1089,47 @@ pub fn worker_main(args: &[String]) -> i32 {
                 };
                 // Only `write_pages` may put a page break in the text.
                 let text = text.map(|t| t.replace(PAGE_BREAK, " "));
-                let empty = text.as_ref().map_or(true, |t| t.trim().is_empty());
-                if empty && pdf_page_images(input, out).unwrap_or(0) > 0 {
-                    return write_text(out, "");
+                // No text at all (a scan): said with an empty text. Its pages are turned into
+                // pictures by runs of their own (`pdfdraw`, `pdfpics`).
+                match text {
+                    Ok(t) => write_text(out, &t),
+                    Err(_) if count > 0 => write_text(out, ""),
+                    Err(e) => Err(e),
                 }
-                write_text(out, &text?)
             }
-            "docx" => write_text(out, &docx_text(input)?),
-            "xlsx" => write_text(out, &xlsx_text(input)?),
-            "pptx" => write_text(out, &pptx_text(input)?),
-            "odf" => write_text(out, &odf_text(input)?),
+            // The pages of a scanned PDF as pictures: drawn (the general way), or the stored
+            // picture of each page taken out (simple scans). After the colon: which pages.
+            op if op.starts_with("pdfdraw:") || op.starts_with("pdfpics:") => {
+                let wanted: Vec<usize> = op[8..].split(',').filter_map(|n| n.parse().ok()).take(MAX_SCAN_PAGES).collect();
+                let made = if op.starts_with("pdfdraw:") { pdf_draw_pages(input, out, &wanted)? } else { pdf_page_images(input, out, &wanted)? };
+                if made == 0 {
+                    bail!("no page could be turned into a picture");
+                }
+                Ok(())
+            }
+            "docx" => {
+                let text = docx_text(input)?;
+                let _ = fs::write(out.join("pictures.txt"), count_pictures(input).to_string());
+                write_paged(out, &text)
+            }
+            "xlsx" | "pptx" | "odf" => {
+                let text = match op.as_str() {
+                    "xlsx" => xlsx_text(input)?,
+                    "pptx" => pptx_text(input)?,
+                    _ => odf_text(input)?,
+                };
+                let _ = fs::write(out.join("pictures.txt"), count_pictures(input).to_string());
+                write_text(out, &text)
+            }
+            "office97" => write_paged(out, &office97_text(input)?),
+            // The pictures inside a document, as images. After the colon: how many at most.
+            op if op.starts_with("pictures:") => {
+                let most = op[9..].parse::<usize>().unwrap_or(0).min(MAX_SCAN_PAGES);
+                if document_pictures(input, out, most)? == 0 {
+                    bail!("no picture could be read");
+                }
+                Ok(())
+            }
             // Test builds only: tries what the sandbox must prevent, and writes down what happened.
             #[cfg(debug_assertions)]
             "probe" => {
@@ -948,11 +1278,12 @@ const MAX_SCAN_PAGES: usize = MAX_PER_MESSAGE;
 /// picture is the largest image placed on it; it stops at the first page it can't turn into one, so
 /// the pictures are always pages 1 to N. Scans stored as JPEG or as plain 8-bit pixels are
 /// understood, and the common black-and-white fax encoding (CCITT); JBIG2 and JPEG 2000 are not.
-fn pdf_page_images(input: &Path, out: &Path) -> Result<usize> {
+fn pdf_page_images(input: &Path, out: &Path, wanted: &[usize]) -> Result<usize> {
     let doc = pdf_extract::Document::load(input).map_err(|e| anyhow!("{e}"))?;
     let pages = doc.get_pages();
+    let list = wanted_pages(wanted, pages.len());
     let mut made = 0;
-    for page in pages.values().take(MAX_SCAN_PAGES) {
+    for page in list.iter().filter_map(|n| pages.values().nth(n - 1)) {
         let Ok(images) = doc.get_page_images(*page) else { break };
         let Some(picture) = images.iter().max_by_key(|i| i.width.max(0).saturating_mul(i.height.max(0))) else { break };
         let Some(img) = pdf_image(&doc, picture) else { break };
@@ -970,8 +1301,407 @@ fn pdf_page_images(input: &Path, out: &Path) -> Result<usize> {
         save_png(&fit(big, THUMB_MAX_SIDE), &out.join(format!("page-{:02}-thumb.png", made + 1)))?;
         made += 1;
     }
-    fs::write(out.join("pages.txt"), format!("{made} {}", pages.len()))?;
+    fs::write(out.join("pages.txt"), pages_note(made, pages.len(), &list))?;
     Ok(made)
+}
+
+/// The pages to turn into pictures: the ones asked for that exist, or the first ones.
+fn wanted_pages(wanted: &[usize], total: usize) -> Vec<usize> {
+    if wanted.is_empty() {
+        return (1..=total.min(MAX_SCAN_PAGES)).collect();
+    }
+    wanted.iter().copied().filter(|n| (1..=total).contains(n)).take(MAX_SCAN_PAGES).collect()
+}
+
+/// `pages.txt`: pictures made, pages in the document, and the number of each page made.
+fn pages_note(made: usize, total: usize, list: &[usize]) -> String {
+    let which: Vec<String> = list.iter().take(made).map(|n| n.to_string()).collect();
+    format!("{made} {total} {}", which.join(" "))
+}
+
+/// Draws pages of a PDF the way a viewer would (with `hayro`, a PDF renderer written in Rust),
+/// so a scan is readable however its pages are stored: any picture encoding, a page made of
+/// several strips, pictures inside a form. Saves `page-01.png` and its thumbnail, … and
+/// `pages.txt`. It stops at the first page that comes out with nothing on it at all when no
+/// page had anything, which means the pictures could not be read (the caller then tries the
+/// other way).
+fn pdf_draw_pages(input: &Path, out: &Path, wanted: &[usize]) -> Result<usize> {
+    use hayro::hayro_interpret::InterpreterSettings;
+    use hayro::hayro_syntax::Pdf;
+    use hayro::vello_cpu::color::palette::css::WHITE;
+    let pdf = Pdf::new(fs::read(input)?).map_err(|_| anyhow!("the PDF could not be opened for drawing"))?;
+    let pages = pdf.pages();
+    let list = wanted_pages(wanted, pages.len());
+    let (cache, settings) = (hayro::RenderCache::new(), InterpreterSettings::default());
+    let (mut made, mut anything) = (0, false);
+    for page in list.iter().filter_map(|n| pages.iter().nth(n - 1)) {
+        let (w, h) = page.render_dimensions();
+        if !(w >= 1.0 && h >= 1.0 && w.is_finite() && h.is_finite()) {
+            break;
+        }
+        // The longer side becomes what an attached image may have at most.
+        let scale = (IMAGE_MAX_SIDE as f32 / w.max(h)).min(8.0);
+        if w.min(h) * scale < 1.0 {
+            break; // a page too thin to draw
+        }
+        let drawn = hayro::render(page, &cache, &settings, &hayro::RenderSettings::default(), &hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE });
+        let png = drawn.into_png().map_err(|e| anyhow!("{e}"))?;
+        let big = image::DynamicImage::ImageRgb8(image::load_from_memory_with_format(&png, image::ImageFormat::Png)?.to_rgb8());
+        anything |= big.as_bytes().iter().any(|b| *b < 250);
+        let thumb = big.resize(THUMB_MAX_SIDE, THUMB_MAX_SIDE, image::imageops::FilterType::Triangle);
+        save_png(&big, &out.join(format!("page-{:02}.png", made + 1)))?;
+        save_png(&thumb, &out.join(format!("page-{:02}-thumb.png", made + 1)))?;
+        made += 1;
+    }
+    if !anything {
+        // Every page came out white: nothing on them could be read.
+        return Ok(0);
+    }
+    fs::write(out.join("pages.txt"), pages_note(made, pages.len(), &list))?;
+    Ok(made)
+}
+
+/// The folders in which Word, PowerPoint, Excel and OpenDocument files keep their pictures.
+fn is_picture_entry(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let folder = ["word/media/", "ppt/media/", "xl/media/", "pictures/", "media/"].iter().any(|f| lower.starts_with(f));
+    folder && IMAGE_EXT.iter().any(|e| lower.ends_with(&format!(".{e}")))
+}
+
+/// How many pictures a document holds (by their names: none is opened here).
+fn count_pictures(input: &Path) -> usize {
+    let Ok(zip) = fs::File::open(input).map_err(|_| ()).and_then(|f| zip::ZipArchive::new(f).map_err(|_| ())) else { return 0 };
+    zip.file_names().flatten().filter(|n| is_picture_entry(n)).count()
+}
+
+/// The pictures inside a document, in the file's order, saved like the pages of a scan
+/// (`page-01.png`, its thumbnail, `pages.txt`). Very small ones (bullets, lines, icons) are left
+/// out, and drawings in formats that are not pictures (EMF, WMF, SVG) can't be read.
+fn document_pictures(input: &Path, out: &Path, most: usize) -> Result<usize> {
+    use image::{ImageReader, Limits};
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(fs::File::open(input)?).context("not a document Locruss can open")?;
+    let mut names: Vec<String> = zip.file_names().flatten().filter(|n| is_picture_entry(n)).map(|n| n.to_string()).collect();
+    // "image2" before "image10".
+    let number = |n: &str| n.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().unwrap_or(0);
+    names.sort_by(|a, b| number(a).cmp(&number(b)).then(a.cmp(b)));
+    let (total, mut made, mut which) = (names.len(), 0, Vec::new());
+    for (k, name) in names.iter().enumerate() {
+        if made >= most {
+            break;
+        }
+        let mut bytes = Vec::new();
+        let Ok(entry) = zip.by_name(name) else { continue };
+        if entry.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_IMAGE_BYTES {
+            continue;
+        }
+        let Ok(mut reader) = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() else { continue };
+        let mut limits = Limits::default();
+        (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(20_000), Some(20_000), Some(512 << 20));
+        reader.limits(limits);
+        let Ok(img) = reader.decode() else { continue };
+        if img.width() < 120 || img.height() < 120 {
+            continue;
+        }
+        let big = if img.width().max(img.height()) > IMAGE_MAX_SIDE { img.resize(IMAGE_MAX_SIDE, IMAGE_MAX_SIDE, image::imageops::FilterType::Triangle) } else { img };
+        let thumb = big.resize(THUMB_MAX_SIDE, THUMB_MAX_SIDE, image::imageops::FilterType::Triangle);
+        save_png(&big, &out.join(format!("page-{:02}.png", made + 1)))?;
+        save_png(&thumb, &out.join(format!("page-{:02}-thumb.png", made + 1)))?;
+        made += 1;
+        which.push(k + 1);
+    }
+    fs::write(out.join("pages.txt"), pages_note(made, total, &which))?;
+    Ok(made)
+}
+
+/// Text that may hold page breaks (a Word file): written page by page when it has several pages
+/// with text, as one text otherwise.
+fn write_paged(out: &Path, text: &str) -> Result<()> {
+    let pages: Vec<String> = text.split(PAGE_BREAK).map(str::to_string).collect();
+    if pages.len() > 1 && pages.iter().filter(|p| !tidy_text(p).is_empty()).count() > 1 {
+        // (Pages with nothing on them are not counted as pages.)
+        let filled: Vec<String> = pages.into_iter().filter(|p| !tidy_text(p).is_empty()).collect();
+        return write_pages(out, &filled);
+    }
+    write_text(out, &text.replace(PAGE_BREAK, "\n"))
+}
+
+/// The text of a Word, Excel or PowerPoint file from before 2007 (.doc, .xls, .ppt). All three
+/// are kept in the same kind of container; which one it is shows in what the container holds.
+fn office97_text(input: &Path) -> Result<String> {
+    let container = cfb::open(input).context("not a readable Office file")?;
+    if container.is_stream("/WordDocument") {
+        doc_text(container)
+    } else if container.is_stream("/Workbook") || container.is_stream("/Book") {
+        // (Only a Word file has pages.)
+        drop(container);
+        Ok(xls_text(input)?.replace(PAGE_BREAK, " "))
+    } else if container.is_stream("/PowerPoint Document") {
+        Ok(ppt_text(container)?.replace(PAGE_BREAK, " "))
+    } else {
+        bail!("this is not a Word, Excel or PowerPoint file (other files of this kind, such as Outlook messages or installers, are not read)")
+    }
+}
+
+/// One stream of an old Office file, whole (they are small beside the limit).
+fn office97_stream(container: &mut cfb::CompoundFile<fs::File>, name: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    container.open_stream(name).with_context(|| format!("the file has no {name} part"))?.take(MAX_DOC_BYTES).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn le16(b: &[u8], at: usize) -> Option<usize> {
+    b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize)
+}
+
+fn le32(b: &[u8], at: usize) -> Option<usize> {
+    b.get(at..at + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
+}
+
+/// A Word 97–2003 document (.doc): the main text, then notes, headers and footers, comments and
+/// text boxes. The text is kept in pieces
+/// listed in a table (each either one byte or two bytes a character).
+fn doc_text(mut container: cfb::CompoundFile<fs::File>) -> Result<String> {
+    let word = office97_stream(&mut container, "/WordDocument")?;
+    let bad = || anyhow!("this Word file is damaged, or older than Word 97");
+    if le16(&word, 0) != Some(0xA5EC) {
+        return Err(bad());
+    }
+    let flags = le16(&word, 0x0A).ok_or_else(bad)?;
+    if flags & 0x0100 != 0 {
+        bail!("this Word file is protected with a password");
+    }
+    let table = office97_stream(&mut container, if flags & 0x0200 != 0 { "/1Table" } else { "/0Table" })?;
+    // How many characters each part of the text has, in the order they are stored: the main text,
+    // footnotes, headers and footers, (macros), comments, endnotes, text boxes, and the text
+    // boxes of headers. Then where the list of pieces is.
+    let mut whole = 0usize;
+    for at in (0x4C..=0x68).step_by(4) {
+        whole = whole.saturating_add(le32(&word, at).ok_or_else(bad)?);
+    }
+    let (at, len) = (le32(&word, 0x01A2).ok_or_else(bad)?, le32(&word, 0x01A6).ok_or_else(bad)?);
+    let clx = table.get(at..at.checked_add(len).ok_or_else(bad)?).ok_or_else(bad)?;
+    // Before the list there may be blocks of formatting, each with its length.
+    let mut i = 0;
+    while clx.get(i) == Some(&1) {
+        i += 3 + le16(clx, i + 1).ok_or_else(bad)?;
+    }
+    if clx.get(i) != Some(&2) {
+        return Err(bad());
+    }
+    let list_len = le32(clx, i + 1).ok_or_else(bad)?;
+    let list = clx.get(i + 5..(i + 5).checked_add(list_len).ok_or_else(bad)?).ok_or_else(bad)?;
+    let pieces = list.len().saturating_sub(4) / 12;
+    let wanted = whole.min(MAX_CHARS * 2);
+    let mut text = String::new();
+    for k in 0..pieces {
+        let (from, to) = (le32(list, k * 4).ok_or_else(bad)?, le32(list, (k + 1) * 4).ok_or_else(bad)?);
+        let to = to.min(wanted);
+        if from >= to {
+            break;
+        }
+        let place = le32(list, (pieces + 1) * 4 + k * 8 + 2).ok_or_else(bad)?;
+        let count = to - from;
+        if place & 0x4000_0000 != 0 {
+            // One byte a character.
+            let start = (place & 0x3FFF_FFFF) / 2;
+            let bytes = word.get(start..start.checked_add(count).ok_or_else(bad)?).ok_or_else(bad)?;
+            text.push_str(&encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0);
+        } else {
+            let start = place & 0x3FFF_FFFF;
+            let bytes = word.get(start..start.checked_add(count * 2).ok_or_else(bad)?).ok_or_else(bad)?;
+            let units: Vec<u16> = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+            text.push_str(&String::from_utf16_lossy(&units));
+        }
+        if text.len() > 8 * MAX_CHARS {
+            break; // more than is ever kept (or pieces that repeat each other)
+        }
+    }
+    Ok(doc_marks_to_text(&text))
+}
+
+/// Word's own marks in a document's text, as plain text: paragraph and cell ends, page breaks,
+/// and fields (of which only the result is kept, not the instruction that produced it).
+fn doc_marks_to_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // For each field that is open: whether its instruction is still being read.
+    let mut fields: Vec<bool> = Vec::new();
+    // How many of them are (so that each character is one step, however many fields are open).
+    let mut reading = 0usize;
+    for c in text.chars() {
+        match c {
+            '\u{13}' => {
+                fields.push(true);
+                reading += 1;
+            }
+            '\u{14}' => {
+                if let Some(instruction) = fields.last_mut() {
+                    if *instruction {
+                        reading -= 1;
+                    }
+                    *instruction = false;
+                }
+            }
+            '\u{15}' => {
+                if fields.pop() == Some(true) {
+                    reading -= 1;
+                }
+            }
+            _ if reading > 0 => {}
+            '\r' | '\u{0b}' => out.push('\n'),
+            '\u{07}' => out.push('\t'),
+            '\u{0c}' => out.push(PAGE_BREAK),
+            '\u{1e}' => out.push('-'),
+            '\t' | '\n' => out.push(c),
+            c if (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// An Excel 97–2003 workbook (.xls): the cells of each sheet, like `xlsx_text` (one line a row,
+/// cells separated by tabs, a formula as its last result).
+fn xls_text(input: &Path) -> Result<String> {
+    use calamine::{Data, Reader};
+    let mut book: calamine::Xls<_> = calamine::open_workbook(input).map_err(|e| anyhow!("not a readable Excel workbook ({e})"))?;
+    let mut out = String::new();
+    for name in book.sheet_names() {
+        let Ok(range) = book.worksheet_range(&name) else { continue };
+        out.push_str(&format!("--- Sheet: {name} ---\n"));
+        for row in range.rows() {
+            let cells: Vec<String> = row
+                .iter()
+                .map(|cell| match cell {
+                    Data::Empty => String::new(),
+                    Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => s.chars().take(XLSX_CELL_CHARS).collect::<String>().replace(['\t', '\n', '\r'], " "),
+                    Data::Int(i) => i.to_string(),
+                    Data::Float(f) => xlsx_number(&f.to_string()),
+                    Data::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+                    Data::DateTime(d) if d.is_datetime() => xlsx_date(d.as_f64()).unwrap_or_else(|| xlsx_number(&d.as_f64().to_string())),
+                    Data::DateTime(d) => xlsx_number(&d.as_f64().to_string()),
+                    Data::Error(e) => format!("{e}"),
+                })
+                .collect();
+            let line = cells.join("\t");
+            if !line.trim().is_empty() {
+                out.push_str(line.trim_end());
+                out.push('\n');
+            }
+            if out.len() > 4 * MAX_CHARS {
+                return Ok(out);
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// A PowerPoint 97–2003 presentation (.ppt): the text of each slide, in the order of the show.
+/// The file is a list of records, some of which hold other records; a table at its end says
+/// where the present version of each slide is (earlier versions stay in the file).
+fn ppt_text(mut container: cfb::CompoundFile<fs::File>) -> Result<String> {
+    let doc = office97_stream(&mut container, "/PowerPoint Document")?;
+    // A record: (holds other records, kind, instance, where its content is).
+    let record = |at: usize| -> Option<(bool, usize, usize, std::ops::Range<usize>)> {
+        let (first, kind, len) = (le16(&doc, at)?, le16(&doc, at + 2)?, le32(&doc, at + 4)?);
+        let end = (at + 8).checked_add(len).filter(|e| *e <= doc.len())?;
+        Some((first & 0xF == 0xF, kind, first >> 4, at + 8..end))
+    };
+    // The text of the records in a stretch of the file, in order (a text is kept as one or two
+    // bytes a character).
+    fn texts(doc: &[u8], record: &dyn Fn(usize) -> Option<(bool, usize, usize, std::ops::Range<usize>)>, within: std::ops::Range<usize>, depth: usize, out: &mut Vec<String>) {
+        let mut at = within.start;
+        while at + 8 <= within.end && depth < 32 {
+            let Some((holds, kind, _, body)) = record(at) else { break };
+            if body.end > within.end {
+                break;
+            }
+            match kind {
+                0x0FA0 => out.push(String::from_utf16_lossy(&doc[body.clone()].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect::<Vec<u16>>())),
+                0x0FA8 => out.push(doc[body.clone()].iter().map(|b| *b as char).collect()),
+                _ if holds => texts(doc, record, body.clone(), depth + 1, out),
+                _ => {}
+            }
+            at = body.end;
+        }
+    }
+    let tidy = |t: &str| t.replace(['\r', '\u{0b}'], "\n").chars().filter(|c| *c == '\n' || *c == '\t' || (*c as u32) >= 0x20).collect::<String>();
+    // Where the present version of each numbered object is: from the latest edit back to the first.
+    let mut places: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut document = None;
+    if let Ok(user) = office97_stream(&mut container, "/Current User") {
+        let mut edit = le32(&user, 16).unwrap_or(0);
+        for _ in 0..1000 {
+            let Some((_, 0x0FF5, _, body)) = record(edit) else { break };
+            let (previous, directory) = (le32(&doc, body.start + 8).unwrap_or(0), le32(&doc, body.start + 12).unwrap_or(0));
+            document = document.or(le32(&doc, body.start + 16));
+            if let Some((_, 0x1772, _, list)) = record(directory) {
+                let mut at = list.start;
+                while at + 4 <= list.end {
+                    let head = le32(&doc, at).unwrap_or(0);
+                    let (first, count) = (head & 0xF_FFFF, head >> 20);
+                    for k in 0..count {
+                        if let Some(place) = le32(&doc, at + 4 + k * 4).filter(|_| at + 8 + k * 4 <= list.end) {
+                            places.entry(first + k).or_insert(place);
+                        }
+                    }
+                    at += 4 + count * 4;
+                }
+            }
+            if previous == 0 {
+                break;
+            }
+            edit = previous;
+        }
+    }
+    let mut out = String::new();
+    let document = document.and_then(|id| places.get(&id)).and_then(|at| record(*at)).filter(|r| r.1 == 0x03E8);
+    if let Some((_, _, _, body)) = document {
+        // The list of slides: for each, where the slide is, followed by the text of its title and
+        // body (text in boxes of their own is inside the slide itself).
+        let mut slides: Vec<(Option<usize>, Vec<String>)> = Vec::new();
+        let mut at = body.start;
+        while at + 8 <= body.end {
+            let Some((_, kind, instance, inner)) = record(at) else { break };
+            if kind == 0x0FF0 && instance == 0 {
+                let mut i = inner.start;
+                while i + 8 <= inner.end {
+                    let Some((holds, kind, _, part)) = record(i) else { break };
+                    if kind == 0x03F3 {
+                        slides.push((le32(&doc, part.start), Vec::new()));
+                    } else if let Some((_, own)) = slides.last_mut() {
+                        if holds {
+                            texts(&doc, &record, part.clone(), 0, own);
+                        } else {
+                            texts(&doc, &record, i..part.end, 0, own);
+                        }
+                    }
+                    i = part.end;
+                }
+            }
+            at = inner.end;
+        }
+        for (n, (id, own)) in slides.iter().enumerate() {
+            let mut all = own.clone();
+            if let Some((_, 0x03EE, _, slide)) = id.and_then(|id| places.get(&id)).and_then(|at| record(*at)) {
+                texts(&doc, &record, slide, 0, &mut all);
+            }
+            let said: Vec<String> = all.iter().map(|t| tidy(t).trim().to_string()).filter(|t| !t.is_empty()).collect();
+            out.push_str(&format!("--- Slide {} ---\n{}\n", n + 1, said.join("\n")));
+            if out.len() > 4 * MAX_CHARS {
+                break;
+            }
+        }
+    }
+    if out.trim().is_empty() {
+        // The table could not be followed: every text in the file, in the order it is kept.
+        let mut all = Vec::new();
+        texts(&doc, &record, 0..doc.len(), 0, &mut all);
+        out = all.iter().map(|t| tidy(t).trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+    }
+    Ok(out)
 }
 
 /// How far a page is turned for display, clockwise: 0, 90, 180 or 270. The value may be set on the
@@ -1109,7 +1839,7 @@ fn docx_text(input: &Path) -> Result<String> {
 
 fn docx_xml_to_text(xml: &str) -> String {
     static TAG: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<(/?)w:(p|t|tab|br|cr)\b[^>]*?(/?)>|<[^>]*>").unwrap());
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<(/?)w:(p|t|tab|br|cr|lastRenderedPageBreak|pageBreakBefore)\b[^>]*?(/?)>|<[^>]*>").unwrap());
     let mut out = String::new();
     let mut in_text = false;
     let mut last = 0;
@@ -1128,6 +1858,12 @@ fn docx_xml_to_text(xml: &str) -> String {
             "t" => in_text = !closing && !selfclose,
             "p" if closing => out.push('\n'),
             "tab" => out.push('\t'),
+            // Where a page ends: a break the writer put there, or where Word last began a new
+            // page when it saved the file (other programs do not record that).
+            "br" if whole.as_str().contains("w:type=\"page\"") => out.push(PAGE_BREAK),
+            "lastRenderedPageBreak" => out.push(PAGE_BREAK),
+            // A paragraph set to begin a new page (unless the setting is switched off there).
+            "pageBreakBefore" if !whole.as_str().contains("\"false\"") && !whole.as_str().contains("\"0\"") && !out.trim().is_empty() => out.push(PAGE_BREAK),
             "br" | "cr" => out.push('\n'),
             _ => {}
         }
@@ -1553,6 +2289,138 @@ fn decode_xml(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn word_files_say_where_their_pages_end() {
+        let xml = r#"<w:body><w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/><w:t>Two</w:t></w:r></w:p><w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Three</w:t><w:br/><w:t>more</w:t></w:r></w:p><w:p><w:r><w:lastRenderedPageBreak/><w:t>Four</w:t></w:r></w:p><w:p><w:pPr><w:pageBreakBefore w:val="false"/></w:pPr><w:r><w:t>still four</w:t></w:r></w:p></w:body>"#;
+        let pages: Vec<String> = super::docx_xml_to_text(xml).split(super::PAGE_BREAK).map(|p| p.trim().replace('\n', "/")).collect();
+        assert_eq!(pages, ["One", "Two", "Three/more", "Four/still four"]);
+        // Written page by page only when there are several pages with text.
+        let dir = std::env::temp_dir().join(format!("locruss-paged-test-{}", new_id().unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        super::write_paged(&dir, "a\x0cb\x0c\x0c").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("text.txt")).unwrap(), "a\x0cb");
+        super::write_paged(&dir, "only\x0c").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("text.txt")).unwrap(), "only");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_word_marks_become_plain_text() {
+        // A field keeps its result, not its instruction; cells become tabs; a page break a page.
+        let text = "Total:\u{13} PAGE \\* MERGEFORMAT \u{14}7\u{15} of \u{13}NUMPAGES\u{14}\u{13}x\u{14}9\u{15}\u{15}\rA\u{07}B\u{07}\u{07}\u{0c}Next\u{0b}line\u{01}\u{1e}end";
+        assert_eq!(super::doc_marks_to_text(text), "Total:7 of 9\nA\tB\t\t\u{0c}Next\nline-end");
+        assert_eq!(super::sniff(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0]), Some("office97"));
+    }
+
+    #[test]
+    fn pictures_inside_a_document_are_found_and_small_ones_left_out() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("locruss-pictures-test-{}", new_id().unwrap()));
+        fs::create_dir_all(dir.join("out")).unwrap();
+        let png = |w: u32, h: u32| {
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb([20, 90, 200]))).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+            bytes
+        };
+        let file = dir.join("doc.docx");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&file).unwrap());
+        let plain = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in [("word/document.xml", b"<w:p><w:r><w:t>Hi</w:t></w:r></w:p>".to_vec()), ("word/media/image10.png", png(300, 200)), ("word/media/image2.png", png(40, 40)), ("word/media/image3.png", png(2000, 500)), ("word/media/drawing.emf", vec![1, 2, 3]), ("docProps/thumbnail.png", png(200, 200))] {
+            zip.start_file(name, plain).unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        assert_eq!(super::count_pictures(&file), 3);
+        // In the order of their numbers; the 40-pixel one is left out; a large one is made smaller.
+        assert_eq!(super::document_pictures(&file, &dir.join("out"), 5).unwrap(), 2);
+        assert_eq!(fs::read_to_string(dir.join("out/pages.txt")).unwrap(), "2 3 2 3");
+        assert_eq!(image::image_dimensions(dir.join("out/page-01.png")).unwrap(), (IMAGE_MAX_SIDE, IMAGE_MAX_SIDE / 4));
+        assert_eq!(image::image_dimensions(dir.join("out/page-02.png")).unwrap(), (300, 200));
+        // No more than asked for.
+        fs::create_dir_all(dir.join("one")).unwrap();
+        assert_eq!(super::document_pictures(&file, &dir.join("one"), 1).unwrap(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// What the Linux sandbox keeps from the helper, shown by starting other programs in the same
+    /// sandbox: no network, none of the user's files, no other processes. Build the app first.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn trial_linux_sandbox() {
+        let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/locruss");
+        let dir = std::env::temp_dir().join(format!("locruss-sandbox-trial-{}", new_id().unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        println!("TRIAL ready: {:?}", super::linux_sandbox_run(&exe, "ready", &dir, Duration::from_secs(20)));
+        println!("TRIAL works: {:?}", super::linux_sandbox_works(&exe));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Developer trial, through the sandboxed helper (build the app first): other pages of a scan
+    /// are chosen, and the pictures of a document are added. LOCRUSS_FIXTURES names the folder.
+    #[test]
+    #[ignore]
+    fn trial_scan_pages_and_pictures_through_the_sandbox() {
+        std::env::set_var("LOCRUSS_TEST_WORKER_EXE", Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) { "target/debug/locruss.exe" } else { "target/debug/locruss" }));
+        let from = PathBuf::from(std::env::var("LOCRUSS_FIXTURES").unwrap());
+        let tmp = std::env::temp_dir().join("locruss-scan-pages-test");
+        let _ = fs::remove_dir_all(&tmp);
+        let paths = Paths::new(tmp.join("LocrussData"));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let names = |list: &[Added]| list.iter().map(|a| format!("{}/{}", a.attachment.scan_page, a.attachment.scan_pages)).collect::<Vec<_>>().join(" ");
+        let first = rt.block_on(add_file_pages(&paths, &from.join("scan-jpeg-15.pdf"))).unwrap();
+        println!("TRIAL scan: {} | note: {}", names(&first), first[0].note.clone().unwrap_or_default());
+        let scan = first[0].attachment.scan.clone();
+        let other = rt.block_on(set_scan_pages(&paths, &scan, "11-15", 10)).unwrap();
+        println!("TRIAL other pages: {} | name \"{}\" | pending folders now {}", names(&other), other[0].attachment.name, fs::read_dir(pending_root(&paths)).unwrap().count());
+        println!("TRIAL too many: {}", rt.block_on(set_scan_pages(&paths, &scan, "1-12", 10)).unwrap_err());
+        println!("TRIAL outside: {}", rt.block_on(set_scan_pages(&paths, &scan, "14-20", 10)).unwrap_err());
+        println!("TRIAL unknown scan: {}", rt.block_on(set_scan_pages(&paths, &new_id().unwrap(), "1", 10)).unwrap_err());
+        for name in ["scan-jbig2.pdf", "scan-jpeg2000.pdf", "doc.doc", "book.xls", "show.ppt", "doc.docx", "pictures.docx"] {
+            match rt.block_on(add_file_pages(&paths, &from.join(name))) {
+                Err(e) => println!("TRIAL {name}: REFUSED {e:#}"),
+                Ok(added) => {
+                    let a = &added[0].attachment;
+                    println!("TRIAL {name}: {} attachment(s), first: {} \"{}\" {} chars, {} pages, {} pictures", added.len(), a.kind, a.name, a.chars, a.pages, a.pictures);
+                    if a.pictures > 0 {
+                        let pics = rt.block_on(add_pictures(&paths, &a.id, 5)).map(|p| p.iter().map(|x| x.attachment.name.clone()).collect::<Vec<_>>().join(" ; "));
+                        println!("TRIAL {name} pictures: {pics:?}");
+                    }
+                    if a.pages > 1 {
+                        let chosen = set_pages(&paths, &a.id, "2").unwrap();
+                        println!("TRIAL {name} page 2: {}", fs::read_to_string(pending_root(&paths).join(&a.id).join("text.txt")).unwrap().replace('\n', " | ").chars().take(120).collect::<String>() + &format!(" ({} chars)", chosen.chars));
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// Developer trial with real files (made with other programs, kept outside the repository):
+    /// reads each file in the folder named by LOCRUSS_FIXTURES with the helper's own readers.
+    #[test]
+    #[ignore]
+    fn trial_read_real_files() {
+        let dir = std::path::PathBuf::from(std::env::var("LOCRUSS_FIXTURES").unwrap());
+        let out = dir.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let show = |t: &str| t.replace('\n', " | ").replace(super::PAGE_BREAK, " [PAGE] ").chars().take(330).collect::<String>();
+        for name in ["doc.doc", "parts.doc", "book.xls", "show.ppt"] {
+            println!("TRIAL {name}: {}", super::office97_text(&dir.join(name)).map(|t| show(&t)).unwrap_or_else(|e| format!("ERROR {e:#}")));
+        }
+        println!("TRIAL doc.docx: {} | pictures {}", show(&super::docx_text(&dir.join("doc.docx")).unwrap()), super::count_pictures(&dir.join("doc.docx")));
+        for name in ["scan-jpeg-15.pdf", "scan-jpeg2000.pdf", "scan-jbig2.pdf", "scan-g3-2d.pdf", "scan-strips.pdf"] {
+            for (how, wanted) in [("draw", vec![]), ("draw", vec![2, 14]), ("pics", vec![])] {
+                let to = out.join(format!("{name}-{how}{}", wanted.len()));
+                std::fs::create_dir_all(&to).unwrap();
+                let t = std::time::Instant::now();
+                let made = if how == "draw" { super::pdf_draw_pages(&dir.join(name), &to, &wanted) } else { super::pdf_page_images(&dir.join(name), &to, &wanted) };
+                let note = std::fs::read_to_string(to.join("pages.txt")).unwrap_or_default();
+                println!("TRIAL {name} {how} {wanted:?}: {made:?} | pages.txt \"{note}\" | {} ms", t.elapsed().as_millis());
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1699,8 +2567,8 @@ mod tests {
             (Some("JBIG2Decode"), "DeviceGray", vec![0; 16]),
             (Some("DCTDecode"), "DeviceRGB", jpeg.clone()),
         ], (w as i64, h as i64));
-        assert_eq!(pdf_page_images(&pdf, &dir).unwrap(), 3);
-        assert_eq!(fs::read_to_string(dir.join("pages.txt")).unwrap(), "3 5");
+        assert_eq!(pdf_page_images(&pdf, &dir, &[]).unwrap(), 3);
+        assert_eq!(fs::read_to_string(dir.join("pages.txt")).unwrap(), "3 5 1 2 3");
         for (k, colour) in [(1, [200u8, 30, 30]), (2, [200, 30, 30]), (3, [90, 90, 90])] {
             let page = image::open(dir.join(format!("page-{k:02}.png"))).unwrap().to_rgb8();
             assert_eq!((page.width(), page.height()), (w, h));
@@ -1728,7 +2596,7 @@ mod tests {
         doc.save(&fax_pdf).unwrap();
         let out = dir.join("fax");
         fs::create_dir_all(&out).unwrap();
-        assert_eq!(pdf_page_images(&fax_pdf, &out).unwrap(), 1);
+        assert_eq!(pdf_page_images(&fax_pdf, &out, &[]).unwrap(), 1);
         let page = image::open(out.join("page-01.png")).unwrap().to_luma8();
         assert_eq!((page.width(), page.height()), (w, h));
         assert!(page.get_pixel(5, h / 2).0[0] < 40 && page.get_pixel(w - 5, h / 2).0[0] > 215);
@@ -1741,7 +2609,7 @@ mod tests {
         doc.save(&turned).unwrap();
         let out = dir.join("turned");
         fs::create_dir_all(&out).unwrap();
-        assert_eq!(pdf_page_images(&turned, &out).unwrap(), 1);
+        assert_eq!(pdf_page_images(&turned, &out, &[]).unwrap(), 1);
         let page = image::open(out.join("page-01.png")).unwrap();
         assert_eq!((page.width(), page.height()), (h, w));
         // Hostile sizes are refused, not allocated: a picture that claims to be far larger than its data.
@@ -1749,14 +2617,14 @@ mod tests {
         scanned_pdf(&lie, vec![(None, "DeviceRGB", vec![1, 2, 3])], (19_000, 19_000));
         let out = dir.join("lie");
         fs::create_dir_all(&out).unwrap();
-        assert_eq!(pdf_page_images(&lie, &out).unwrap(), 0);
+        assert_eq!(pdf_page_images(&lie, &out, &[]).unwrap(), 0);
         // More pages than a message can hold: only the first ones.
         let long = dir.join("long.pdf");
         scanned_pdf(&long, (0..MAX_SCAN_PAGES + 3).map(|_| (Some("DCTDecode"), "DeviceRGB", jpeg.clone())).collect(), (w as i64, h as i64));
         let out = dir.join("long");
         fs::create_dir_all(&out).unwrap();
-        assert_eq!(pdf_page_images(&long, &out).unwrap(), MAX_SCAN_PAGES);
-        assert_eq!(fs::read_to_string(out.join("pages.txt")).unwrap(), format!("{MAX_SCAN_PAGES} {}", MAX_SCAN_PAGES + 3));
+        assert_eq!(pdf_page_images(&long, &out, &[]).unwrap(), MAX_SCAN_PAGES);
+        assert_eq!(fs::read_to_string(out.join("pages.txt")).unwrap(), format!("{MAX_SCAN_PAGES} {} 1 2 3 4 5 6 7 8 9 10", MAX_SCAN_PAGES + 3));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1779,7 +2647,7 @@ mod tests {
         fs::write(dir.join("text.txt"), "one\n\x0ctwo\x0cthree").unwrap();
         keep_pdf_pages(&dir).unwrap();
         assert_eq!(fs::read_to_string(dir.join("text.txt")).unwrap(), "one\n\ntwo\n\nthree");
-        let a = Attachment { id: id.clone(), name: "doc.pdf".into(), kind: "document".into(), chars: 15, pages: 3, selected: String::new() };
+        let a = Attachment { id: id.clone(), name: "doc.pdf".into(), kind: "document".into(), chars: 15, pages: 3, ..Default::default() };
         fs::write(dir.join("meta.json"), serde_json::to_string(&a).unwrap()).unwrap();
         let chosen = set_pages(&paths, &id, "3, 1").unwrap();
         assert_eq!((chosen.selected.as_str(), chosen.pages), ("1, 3", 3));

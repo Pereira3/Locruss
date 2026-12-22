@@ -1,4 +1,4 @@
-# Builds the Windows installer in the cloud and creates a GitHub Release with it.
+# Builds the Windows installer and the Linux AppImage in the cloud and creates a GitHub Release with them.
 #
 # How to release a new version (the version number lives only in package.json):
 #     npm version patch          # 0.1.0 -> 0.1.1   (or: npm version minor -> 0.2.0)
@@ -64,7 +64,60 @@ jobs:
           # __VERSION__ is replaced with the app version (from package.json).
           tagName: v__VERSION__
           releaseName: "Locruss v__VERSION__"
-          releaseBody: "Download and run the `_x64-setup.exe` file below to install. Existing users can update from Settings → Updates."
+          # The same text in both jobs: it is also what the app shows as "what is new" when it offers the
+          # update (each job writes it into latest.json). The last sentence is for people still on Lychnos.
+          releaseBody: "Windows: download and run the `_x64-setup.exe` file below. Linux: download the `.AppImage` file, make it executable and run it. Existing users can update from Settings → Updates. Lychnos is now Locruss: the update asks before it changes anything, keeps all your chats, models and settings, and lets you go back."
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+
+  # After the Windows job, so that the two add their files (and their entries in latest.json, the
+  # list the app's update check reads) to the same draft release one after the other.
+  linux:
+    needs: windows
+    # The oldest Ubuntu GitHub offers: an AppImage runs on systems as old as the one it was built on.
+    runs-on: ubuntu-22.04
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf file libfuse2 xdg-utils
+
+      - run: npm ci
+
+      - name: Unit tests
+        run: cargo test --lib --locked
+        working-directory: src-tauri
+
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The packaging tool's own stripping step fails on some systems' libraries.
+          NO_STRIP: "true"
+          # The packaging tools are AppImages themselves: run without needing FUSE.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        with:
+          tagName: v__VERSION__
+          releaseName: "Locruss v__VERSION__"
+          # The same text in both jobs: it is also what the app shows as "what is new" when it offers the
+          # update (each job writes it into latest.json). The last sentence is for people still on Lychnos.
+          releaseBody: "Windows: download and run the `_x64-setup.exe` file below. Linux: download the `.AppImage` file, make it executable and run it. Existing users can update from Settings → Updates. Lychnos is now Locruss: the update asks before it changes anything, keeps all your chats, models and settings, and lets you go back."
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

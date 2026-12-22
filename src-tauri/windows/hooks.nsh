@@ -60,4 +60,7 @@
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  ; After an update Windows can go on showing the old icon on shortcuts: it is told that icons
+  ; may have changed (SHCNE_ASSOCCHANGED), which makes it read them again.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend

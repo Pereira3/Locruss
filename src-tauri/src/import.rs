@@ -5,8 +5,8 @@
 //! original is left alone. Nothing here goes online.
 //!
 //! Very large models come split into several files (`name-00001-of-00003.gguf`). Those are joined
-//! into one file with `llama-gguf-split`, a tool that ships with the chat engine, so the rest of
-//! Locruss keeps dealing with one file per model.
+//! into one file by Locruss itself (`gguf::merge`), so the rest of Locruss keeps dealing with one
+//! file per model.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,104 +149,24 @@ pub fn copy(app: &AppHandle, src: &Path, dest: &Path, task: &str, cancel: &Atomi
 }
 
 
-const JOIN_FAILED: &str = "The parts could not be joined into one model file (they may be incomplete or from different models).";
+const JOIN_FAILED: &str = "The parts could not be joined into one model file (they may be incomplete, from different models, or the disk may be full)";
 
-/// Why joining failed, from the last things the tool said. Only fixed sentences are shown, never the
-/// tool's own text.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn join_failure(said: &str) -> &'static str {
-    let said = said.to_lowercase();
-    if said.contains("no space") || said.contains("not enough space") || said.contains("disk full") {
-        "The parts could not be joined: the disk is full. Free some space and try again."
-    } else if said.contains("no such file") || said.contains("failed to open") || said.contains("cannot open") || said.contains("failed to load") {
-        "The parts could not be joined: one of the parts is missing or can't be read. All parts must be complete and in the same folder."
-    } else if said.contains("failed to write") || said.contains("write error") || said.contains("access is denied") || said.contains("permission denied") {
-        "The parts could not be joined: the joined file could not be written (the disk may be full or the folder protected)."
-    } else {
-        JOIN_FAILED
-    }
-}
-
-/// Joins a split model with the engine's tool, **in the sandbox**: the tool reads the parts with
-/// llama.cpp's own reader, and a model file is never read by engine code outside the sandbox. The
-/// parts must be in a folder of Locruss's own (the sandbox is given that folder to read); the tool
-/// can write only to a work folder beside the result. Without the sandbox there is no join.
-#[cfg(not(windows))]
-pub async fn join(_: &AppHandle, _: &Path, _: &Path, _: &Path, _: u64, _: &str, _: Arc<AtomicBool>) -> Result<()> {
-    // The parts are only ever joined inside a sandbox, and Locruss has none on this system yet.
-    bail!("A model that comes in several parts can only be added on Windows for now. Use a model that is one file.")
-}
-
-#[cfg(windows)]
-pub async fn join(app: &AppHandle, tool: &Path, first: &Path, dest: &Path, total: u64, task: &str, cancel: Arc<AtomicBool>) -> Result<()> {
-    let bin = tool.parent().context("the engine's folder is missing")?.to_path_buf();
-    let parts = first.parent().context("the parts' folder is missing")?.to_path_buf();
-    let work = dest.with_extension("joinwork");
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work)?;
-    let out = work.join("joined.gguf");
-    let started = {
-        let args = [std::ffi::OsString::from("--merge"), first.as_os_str().to_os_string(), out.as_os_str().to_os_string()];
-        let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
-        // Memory: the tool holds one tensor at a time; 8 GB is far above the largest.
-        crate::sandbox::start(tool, &refs, &bin, &[&bin, &parts], &work, 8 << 30, crate::server::sandbox_env, &[])
-    };
-    let mut running = match started {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&work);
-            return Err(e.context("the parts are only joined in the Windows sandbox, and it could not be started"));
-        }
-    };
-    // What the tool says is read on threads of its own (a full pipe would stall it); only the end
-    // of it is kept, to explain a failure.
-    let read = |from: Option<std::fs::File>| {
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut tail: Vec<u8> = Vec::new();
-            let (Some(mut from), mut buf) = (from, [0u8; 4096]) else { return String::new() };
-            while let Ok(n) = from.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                tail.extend_from_slice(&buf[..n]);
-                if tail.len() > 8000 {
-                    tail.drain(..tail.len() - 4000);
-                }
+/// Joins the parts of a split model (in order) into `dest`, in Locruss's own code: the parts'
+/// headers are read the way a model's header always is, and the weights are only copied. With
+/// `delete_parts`, each part goes once it is in the joined file.
+pub async fn join(app: &AppHandle, parts: Vec<PathBuf>, dest: &Path, total: u64, delete_parts: bool, task: &str, cancel: Arc<AtomicBool>) -> Result<()> {
+    let (app, dest, task) = (app.clone(), dest.to_path_buf(), task.to_string());
+    tokio::task::spawn_blocking(move || {
+        let mut last = Instant::now();
+        let mut progress = |done: u64| {
+            if last.elapsed() >= Duration::from_millis(250) {
+                emit(&app, &task, "Joining the parts", done.min(total), total);
+                last = Instant::now();
             }
-            String::from_utf8_lossy(&tail).to_string()
-        })
-    };
-    let (said_out, said_err) = (read(running.stdout.take()), read(running.stderr.take()));
-    let result = loop {
-        if let Some(code) = running.try_wait() {
-            let said = format!("{}\n{}", said_out.join().unwrap_or_default(), said_err.join().unwrap_or_default());
-            break if code == 0 { Ok(()) } else { Err(anyhow::anyhow!("{}", join_failure(&said))) };
-        }
-        if cancel.load(Ordering::Relaxed) {
-            running.kill();
-            break Err(Cancelled.into());
-        }
-        emit(app, task, "Joining the parts", std::fs::metadata(&out).map_or(0, |m| m.len()).min(total), total);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    };
-    drop(running);
-    let result = result.and_then(|()| std::fs::rename(&out, dest).context("the joined file could not be put in place"));
-    let _ = std::fs::remove_dir_all(&work);
-    result
-}
-
-#[cfg(test)]
-mod join_tests {
-    #[test]
-    fn join_failures_are_explained() {
-        use super::{join_failure, JOIN_FAILED};
-        assert!(join_failure("gguf_merge: write: No space left on device").contains("disk is full"));
-        assert!(join_failure("gguf_merge:  failed to load input GGUF from x-00002-of-00003.gguf").contains("missing"));
-        assert!(join_failure("error: Access is denied.").contains("could not be written"));
-        assert_eq!(join_failure("something else <script>"), JOIN_FAILED);
-        assert_eq!(join_failure(""), JOIN_FAILED);
-    }
+        };
+        crate::gguf::merge(&parts, &dest, delete_parts, &mut progress, &cancel).map_err(|e| if e.is::<Cancelled>() { e } else { e.context(JOIN_FAILED) })
+    })
+    .await?
 }
 
 #[cfg(test)]

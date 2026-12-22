@@ -118,7 +118,8 @@ pub fn check_root(paths: &Paths, dir: &Path) -> Result<PathBuf> {
         }
     }
     // (Not all of /var and /run: on some systems home folders and plugged-in disks are there.)
-    let in_home = dirs::home_dir().and_then(|h| fs::canonicalize(h).ok()).is_some_and(|h| me.starts_with(h));
+    // (A home folder that is "/" or a system folder itself, as in some containers, does not count.)
+    let in_home = dirs::home_dir().and_then(|h| fs::canonicalize(h).ok()).is_some_and(|h| h.components().count() >= 3 && me.starts_with(h));
     let system = ["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/dev", "/proc", "/sys", "/snap", "/run/user", "/run/systemd", "/var/lib", "/var/log", "/var/cache"];
     if !cfg!(windows) && !in_home && system.iter().any(|sys| me.starts_with(sys)) {
         bail!("System folders can't be used as a project.");
@@ -224,7 +225,8 @@ pub(crate) fn resolve(root: &Path, given: &str) -> Result<PathBuf> {
             Component::CurDir => {}
             Component::Normal(name) => {
                 let name = name.to_string_lossy();
-                if name.contains(':') || is_device(&name) || name.ends_with(['.', ' ']) {
+                // (Names Windows takes for something else than a file of that name.)
+                if cfg!(windows) && (name.contains(':') || is_device(&name) || name.ends_with(['.', ' '])) {
                     bail!("'{given}' is not a usable path");
                 }
                 full.push(name.as_ref());
@@ -247,6 +249,10 @@ pub(crate) fn resolve(root: &Path, given: &str) -> Result<PathBuf> {
 /// Where a file that does not exist yet would be, for a path the model gave. It must be inside the
 /// project folder: the nearest folder that exists is found for real (so a link in the way can't
 /// lead out), and the folders still to be made are plain names under it.
+/// How `resolve_new` ends its refusal when a file is already at the place (told apart from its
+/// other refusals by this ending, never by the path, which is someone else's text).
+pub(crate) const ALREADY_THERE: &str = "already exists: use edit_file to change it";
+
 pub(crate) fn resolve_new(root: &Path, given: &str) -> Result<PathBuf> {
     let rel = given.trim().replace('\\', "/");
     let rel = rel.trim_matches('/');
@@ -256,6 +262,7 @@ pub(crate) fn resolve_new(root: &Path, given: &str) -> Result<PathBuf> {
             Component::CurDir => {}
             Component::Normal(name) => {
                 let name = name.to_string_lossy();
+                // (Also the names only Windows can't use, on every system: a project stays usable there.)
                 if name.contains(':') || is_device(&name) || name.ends_with(['.', ' ']) || name.chars().any(|c| c.is_control() || crate::untrusted::is_invisible(c) || "<>\"|?*\u{2028}\u{2029}".contains(c)) {
                     bail!("'{given}' is not a usable path");
                 }
@@ -295,7 +302,7 @@ pub(crate) fn resolve_new(root: &Path, given: &str) -> Result<PathBuf> {
     }
     let full = names[made..].iter().fold(real, |p, n| p.join(n));
     if fs::symlink_metadata(&full).is_ok() {
-        bail!("'{rel}' already exists: use edit_file to change it");
+        bail!("'{rel}' {ALREADY_THERE}");
     }
     Ok(full)
 }
@@ -313,6 +320,53 @@ fn too_little_room(room: usize) -> Result<usize> {
         );
     }
     Ok(room.min(MAX_RESULT_CHARS))
+}
+
+/// How a text file's bytes are written.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Encoding {
+    Utf8,
+    /// With its mark at the start, which is how such a file is recognised.
+    Utf16Le,
+    Utf16Be,
+    /// Text that is not UTF-8: read one byte a character (Windows-1252), which gives every byte
+    /// back as it was when the file is written again.
+    Windows1252,
+}
+
+/// A file's bytes as text and how they were written, or None when it is not text.
+pub(crate) fn decode(bytes: &[u8]) -> Option<(String, Encoding)> {
+    let wide = |rest: &[u8], little: bool| {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|p| if little { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) }).collect();
+        (rest.len() % 2 == 0).then(|| String::from_utf16(&units).ok()).flatten()
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return wide(rest, true).map(|t| (t, Encoding::Utf16Le));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return wide(rest, false).map(|t| (t, Encoding::Utf16Be));
+    }
+    if bytes.contains(&0) {
+        return None;
+    }
+    Some(match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_string(), Encoding::Utf8),
+        Err(_) => (encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned(), Encoding::Windows1252),
+    })
+}
+
+/// Text as the bytes of a file in that encoding, or None when the encoding has no way to write
+/// one of its characters.
+pub(crate) fn encode(text: &str, encoding: Encoding) -> Option<Vec<u8>> {
+    match encoding {
+        Encoding::Utf8 => Some(text.as_bytes().to_vec()),
+        Encoding::Utf16Le => Some([0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect()),
+        Encoding::Utf16Be => Some([0xFE, 0xFF].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect()),
+        Encoding::Windows1252 => {
+            let (bytes, _, lost) = encoding_rs::WINDOWS_1252.encode(text);
+            (!lost).then(|| bytes.into_owned())
+        }
+    }
 }
 
 /// The file's text, or why it isn't given.
@@ -334,19 +388,22 @@ pub(crate) fn text_of(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.by_ref().take(8192).read_to_end(&mut bytes)?;
-    if bytes.contains(&0) {
+    // (UTF-16 text, known by its mark, has zero bytes of its own.)
+    let wide = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    if !wide && bytes.contains(&0) {
         bail!("'{name}' is not a text file");
-    }
-    // A private key under any name.
-    let head = String::from_utf8_lossy(&bytes);
-    if head.contains("-----BEGIN") && head.contains("PRIVATE KEY-----") {
-        bail!("'{name}' holds a private key: Locruss does not read those");
     }
     file.take(MAX_FILE_BYTES).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         bail!("'{name}' is too large to read");
     }
-    Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string())
+    let Some((text, _)) = decode(&bytes) else { bail!("'{name}' is not a text file") };
+    // A private key under any name.
+    // (Anywhere in it: a key can follow a long list of certificates.)
+    if text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----") {
+        bail!("'{name}' holds a private key: Locruss does not read those");
+    }
+    Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
 fn list(root: &Path, path: &str, room: usize) -> Result<(String, String)> {
@@ -453,9 +510,10 @@ fn search(root: &Path, query: &str, path: &str, room: usize) -> Result<(String, 
         if meta.is_dir() {
             let mut entries: Vec<PathBuf> = fs::read_dir(&next).into_iter().flatten().flatten().take(MAX_ENTRIES_WALKED).map(|e| e.path()).collect();
             entries.retain(|p| {
+                // (Folders of those names; a file called "build" is searched like any other.)
                 !p.file_name().is_some_and(|n| {
                     let n = n.to_string_lossy().to_lowercase();
-                    SKIPPED_DIRS.contains(&n.as_str()) || PRIVATE_DIRS.contains(&n.as_str())
+                    (SKIPPED_DIRS.contains(&n.as_str()) && fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())) || PRIVATE_DIRS.contains(&n.as_str())
                 })
             });
             entries.sort_by(|a, b| b.cmp(a)); // popped in name order

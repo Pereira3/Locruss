@@ -8,8 +8,9 @@
 //!
 //! Writing keeps the limits of reading (`project.rs`): only inside the project folder, never
 //! through a link that leads out of it, never inside `.git` and similar folders, never a file that
-//! usually holds passwords or keys. Files are never deleted, except a file this module created,
-//! when its creation is undone.
+//! usually holds passwords or keys. A file is only deleted or moved by a change of its own
+//! (`delete_file`, `move_file`), which is always shown to the user first and can be undone like
+//! the others.
 
 use crate::paths::Paths;
 use anyhow::{anyhow, bail, Context, Result};
@@ -29,7 +30,7 @@ const MAX_LINE_CHARS: usize = 2000;
 const CONTEXT: usize = 3;
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, "edit_file" | "create_file")
+    matches!(name, "edit_file" | "create_file" | "delete_file" | "move_file")
 }
 
 pub fn tool_definitions() -> Value {
@@ -64,6 +65,35 @@ pub fn tool_definitions() -> Value {
                     "required": ["path", "content"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "delete_file",
+                "description": "Delete one text file of the project. Only when the user asked for that file to be deleted. The user sees it first and decides; it can be undone.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "The file to delete, relative to the project folder, with forward slashes" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "move_file",
+                "description": "Move or rename one text file of the project. Only when the user asked for it. The new place must not exist yet; its folders are made. Other files that name this one are not updated: change them with edit_file. The user sees it first and decides; it can be undone.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "The file as it is now, relative to the project folder, with forward slashes" },
+                        "new_path": { "type": "string", "description": "Where it goes (folders and file name), relative to the project folder" }
+                    },
+                    "required": ["path", "new_path"]
+                }
+            }
         }
     ])
 }
@@ -89,7 +119,17 @@ pub struct Change {
     pub path: String,
     /// A new file (otherwise an existing one was edited).
     pub created: bool,
-    /// "proposed", "applied", "rejected" or "undone".
+    /// "" (a file edited or created), "delete" or "move".
+    #[serde(default)]
+    pub kind: String,
+    /// For a move: where the file went, relative to the project folder.
+    #[serde(default)]
+    pub to: String,
+    /// Folders made for this change (relative to the project folder, outermost first): undo
+    /// removes those that are empty again.
+    #[serde(default)]
+    made_dirs: Vec<String>,
+    /// "proposed", "applied", "rejected", "stopped" (the answer was stopped before the user chose) or "undone".
     pub status: String,
     pub added: usize,
     pub removed: usize,
@@ -112,8 +152,11 @@ pub struct Proposal {
     real: PathBuf,
     before: Option<Vec<u8>>,
     after: Vec<u8>,
-    /// In a file or folder whose name starts with a dot (settings of tools, which some of them
-    /// run): always shown to the user first, whatever the chat's automatic approval says.
+    /// For a move: where the file goes.
+    to_real: Option<PathBuf>,
+    /// Always shown to the user first, whatever the chat's automatic approval says: a file or
+    /// folder whose name starts with a dot, a file that tools run (see `always_ask`), and every
+    /// deletion and move.
     pub always_ask: bool,
 }
 
@@ -122,8 +165,21 @@ fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Files that tools run or take their orders from: a change to one is as good as a command, so
+/// the user sees it first even in a chat that applies changes automatically. That is: anything
+/// under a name that starts with a dot, build and package files, and scripts.
 fn always_ask(path: &str) -> bool {
-    path.split('/').any(|part| part.starts_with('.'))
+    const NAMES: [&str; 33] = [
+        "package.json", "makefile", "gnumakefile", "build.rs", "cargo.toml", "setup.py", "setup.cfg", "pyproject.toml", "conftest.py",
+        "noxfile.py", "tox.ini", "cmakelists.txt", "justfile", "taskfile.yml", "taskfile.yaml", "rakefile", "gemfile", "build.gradle",
+        "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "pom.xml", "composer.json", "deno.json", "deno.jsonc", "dockerfile",
+        "docker-compose.yml", "docker-compose.yaml", "compose.yaml", "compose.yml", "build.zig", "meson.build", "wscript",
+    ];
+    const ENDINGS: [&str; 16] = [".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".psm1", ".csproj", ".fsproj", ".vbproj", ".props", ".targets", ".mk", ".cmake", ".gradle", ".sln"];
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    // "vite.config.ts", "webpack.config.js", "gulpfile.js", "Gruntfile.js": run by the tool they configure.
+    let config = [".js", ".cjs", ".mjs", ".ts", ".mts", ".cts"].iter().any(|e| name.strip_suffix(e).is_some_and(|stem| stem.ends_with(".config") || stem == "gulpfile" || stem == "gruntfile"));
+    path.split('/').any(|part| part.starts_with('.')) || NAMES.contains(&name.as_str()) || ENDINGS.iter().any(|e| name.ends_with(e)) || config
 }
 
 fn new_change(root: &Path, path: String, created: bool, before: &str, after: &str) -> Result<Change> {
@@ -137,6 +193,9 @@ fn new_change(root: &Path, path: String, created: bool, before: &str, after: &st
         removed,
         lines,
         cut,
+        kind: String::new(),
+        to: String::new(),
+        made_dirs: vec![],
         after_sha: String::new(),
         root: root.to_string_lossy().to_string(),
         time: crate::chats::now(),
@@ -150,9 +209,8 @@ pub fn propose_edit(root: &Path, path: &str, old_text: &str, new_text: &str) -> 
     // The same checks as for reading (a folder, a file of keys, not text, too large).
     crate::project::text_of(&real)?;
     let before = fs::read(&real).with_context(|| format!("cannot read '{rel}'"))?;
-    let Ok(text) = String::from_utf8(before.clone()) else {
-        bail!("'{rel}' is not UTF-8 text: Locruss only changes UTF-8 files");
-    };
+    // Written back the way the file is kept (UTF-8, UTF-16 with its mark, or one byte a character).
+    let Some((text, encoding)) = crate::project::decode(&before) else { bail!("'{rel}' is not a text file") };
     if old_text.is_empty() {
         bail!("old_text is empty. To add text, give the line just before the place as old_text and repeat that line at the start of new_text");
     }
@@ -168,6 +226,14 @@ pub fn propose_edit(root: &Path, path: &str, old_text: &str, new_text: &str) -> 
         // A file with both kinds of line endings: the text as the model wrote it.
         (old, new) = (old_text.replace("\r\n", "\n"), new_text.replace("\r\n", "\n"));
     }
+    // The model was shown the file with the marks of chat models broken by a space (see
+    // `untrusted::without_control_tokens`): text it copied from there is taken as the file has it.
+    if !text.contains(&old) {
+        let (whole_old, whole_new) = (crate::untrusted::with_control_tokens(&old), crate::untrusted::with_control_tokens(&new));
+        if whole_old != old && text.matches(&whole_old).count() == 1 {
+            (old, new) = (whole_old, whole_new);
+        }
+    }
     if old == new {
         bail!("old_text and new_text are the same: nothing would change");
     }
@@ -179,12 +245,15 @@ pub fn propose_edit(root: &Path, path: &str, old_text: &str, new_text: &str) -> 
         1 => {}
         n => bail!("old_text is found {n} times in '{rel}'. Include one or two of the lines around it, so that it is found only once"),
     }
-    let after = text.replacen(&old, &new, 1);
+    let after_text = text.replacen(&old, &new, 1);
+    let Some(after) = crate::project::encode(&after_text, encoding) else {
+        bail!("'{rel}' is kept in an older encoding (Windows-1252), which has no way to write some characters of new_text. Use only characters the file already uses");
+    };
     if after.len() > MAX_EDITED_BYTES {
         bail!("'{rel}' would become too large");
     }
-    let change = new_change(root, rel.clone(), false, &text, &after)?;
-    Ok(Proposal { always_ask: always_ask(&rel), change, real, before: Some(before), after: after.into_bytes() })
+    let change = new_change(root, rel.clone(), false, &text, &after_text)?;
+    Ok(Proposal { always_ask: always_ask(&rel), change, real, before: Some(before), after, to_real: None })
 }
 
 /// Prepares a new file in the project.
@@ -198,7 +267,82 @@ pub fn propose_create(root: &Path, path: &str, content: &str) -> Result<Proposal
         bail!("only text files can be created");
     }
     let change = new_change(root, rel.clone(), true, "", content)?;
-    Ok(Proposal { always_ask: always_ask(&rel), change, real, before: None, after: content.as_bytes().to_vec() })
+    Ok(Proposal { always_ask: always_ask(&rel), change, real, before: None, after: content.as_bytes().to_vec(), to_real: None })
+}
+
+/// A file is only deleted or moved when Locruss could put it back where it is: its path must be
+/// one Locruss would write (the rules for a new file are stricter than those for reading one).
+fn could_go_back(root: &Path, rel: &str) -> Result<()> {
+    match crate::project::resolve_new(root, rel) {
+        Err(e) if !format!("{e:#}").ends_with(crate::project::ALREADY_THERE) => bail!("Locruss can't delete or move '{rel}' because it could not put it back ({e:#}). Do this one yourself"),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `to` is `from` itself under a name that differs only in capital letters, on a disk
+/// that takes the two for one file (Windows, macOS). A link is never taken for the file.
+fn only_case_differs(from: &Path, to: &Path) -> bool {
+    let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    from != to
+        && from.parent() == to.parent()
+        && lower(from).is_some()
+        && lower(from) == lower(to)
+        && fs::symlink_metadata(to).is_ok_and(|m| m.is_file())
+        && fs::symlink_metadata(from).is_ok_and(|m| m.is_file())
+        && fs::canonicalize(from).is_ok_and(|a| fs::canonicalize(to).is_ok_and(|b| a == b))
+}
+
+/// The place for a rename that only changes capital letters in the file's name (`readme.md` to
+/// `README.md`), where the disk takes both names for the same file: the usual check would find
+/// the file itself in the way. The name passed every check already, as the file's own.
+fn case_twin(real: &Path, rel: &str, new_path: &str) -> Option<PathBuf> {
+    let given = new_path.trim().replace('\\', "/");
+    let given = given.trim_matches('/');
+    let (folder, name) = given.rsplit_once('/').map_or(("", given), |(f, n)| (f, n));
+    let (old_folder, old_name) = rel.rsplit_once('/').map_or(("", rel), |(f, n)| (f, n));
+    if folder != old_folder || name == old_name || name.to_lowercase() != old_name.to_lowercase() {
+        return None;
+    }
+    let twin = real.with_file_name(name);
+    only_case_differs(real, &twin).then_some(twin)
+}
+
+/// Prepares deleting a text file of the project. The card shows what the file holds.
+pub fn propose_delete(root: &Path, path: &str) -> Result<Proposal> {
+    let real = crate::project::resolve(root, path)?;
+    let rel = crate::project::relative(root, &real);
+    could_go_back(root, &rel)?;
+    // The same checks as for reading: only what the model could have read is deleted.
+    crate::project::text_of(&real)?;
+    let before = fs::read(&real).with_context(|| format!("cannot read '{rel}'"))?;
+    let Some((text, _)) = crate::project::decode(&before) else { bail!("'{rel}' is not a text file") };
+    let mut change = new_change(root, rel, false, &text, "")?;
+    change.kind = "delete".into();
+    Ok(Proposal { always_ask: true, change, real, before: Some(before), after: vec![], to_real: None })
+}
+
+/// Prepares moving (or renaming) a text file of the project to a place where nothing is yet.
+pub fn propose_move(root: &Path, path: &str, new_path: &str) -> Result<Proposal> {
+    let real = crate::project::resolve(root, path)?;
+    let rel = crate::project::relative(root, &real);
+    could_go_back(root, &rel)?;
+    crate::project::text_of(&real)?;
+    let before = fs::read(&real).with_context(|| format!("cannot read '{rel}'"))?;
+    // The same checks as for a new file (inside the project, no file of keys, nothing there yet).
+    let to_real = match case_twin(&real, &rel, new_path) {
+        Some(twin) => Ok(twin),
+        None => crate::project::resolve_new(root, new_path),
+    };
+    let to_real = to_real.map_err(|e| anyhow!("{}", format!("{e:#}").replace(": use edit_file to change it", ": a file can only be moved to a place where nothing is yet")))?;
+    let to = crate::project::relative(root, &to_real);
+    // A move changes no line. But when the new name is one that tools run or read their settings
+    // from, the card shows what the file holds: the user is approving that content under that name.
+    let shown = if always_ask(&to) { crate::project::decode(&before).map(|(text, _)| text).unwrap_or_default() } else { String::new() };
+    let mut change = new_change(root, rel, false, "", &shown)?;
+    (change.added, change.removed) = (0, 0);
+    change.kind = "move".into();
+    change.to = to;
+    Ok(Proposal { always_ask: true, change, real, before: Some(before), after: vec![], to_real: Some(to_real) })
 }
 
 /// Where a chat's changes are kept: for each, `<id>.json` (the card) and, for an edited file,
@@ -253,22 +397,122 @@ fn overwrite(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
+/// Whether a path is still where it was checked to be (no folder on the way became a link).
+fn same_place(p: &Path) -> bool {
+    fs::canonicalize(p).is_ok_and(|now| now == p)
+}
+
+/// Makes the folders a new file needs, one level at a time, under a folder that is still where
+/// it was. Returns the folders made, relative to the project folder, outermost first.
+fn make_folders(change: &Change, real: &Path) -> Result<Vec<String>> {
+    let shown = if change.to.is_empty() { &change.path } else { &change.to };
+    // The project folder itself must still be there (it is never made again).
+    if !change.root.is_empty() && !same_place(Path::new(&change.root)) {
+        bail!("the project folder is not where it was, so '{shown}' was not written");
+    }
+    let Some(parent) = real.parent() else { return Ok(vec![]) };
+    let mut missing = Vec::new();
+    let mut at = parent;
+    while fs::symlink_metadata(at).is_err() {
+        missing.push(at);
+        at = at.parent().ok_or_else(|| anyhow!("'{shown}' has no folder"))?;
+    }
+    if !same_place(at) {
+        bail!("the folder of '{shown}' now leads somewhere else, so nothing was written");
+    }
+    let mut made = Vec::new();
+    for folder in missing.iter().rev() {
+        fs::create_dir(folder).with_context(|| format!("cannot create the folder of '{shown}'"))?;
+        if let Ok(rel) = folder.strip_prefix(&change.root) {
+            made.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    if !same_place(parent) {
+        bail!("the folder of '{shown}' now leads somewhere else, so nothing was written");
+    }
+    Ok(made)
+}
+
+/// Removes the folders a change made, where they are empty again (innermost first).
+fn remove_made_folders(root: &Path, change: &Change) {
+    for rel in change.made_dirs.iter().rev() {
+        let folder = root.join(rel);
+        // (Only a real folder inside the project; `remove_dir` leaves one that holds anything.)
+        if fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_dir()) && fs::canonicalize(&folder).is_ok_and(|real| real.starts_with(root) && real != root) {
+            let _ = fs::remove_dir(&folder);
+        }
+    }
+}
+
+/// Moves a file to a place where nothing is: never over something that appeared meanwhile.
+fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    // The file's own name in other capitals: nothing else is there to protect.
+    if only_case_differs(from, to) {
+        return fs::rename(from, to);
+    }
+    match fs::hard_link(from, to) {
+        // (A second name for the file, then the first one is taken away.)
+        Ok(()) => fs::remove_file(from).inspect_err(|_| {
+            let _ = fs::remove_file(to);
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        // A disk without second names: checked, then renamed.
+        Err(_) if fs::symlink_metadata(to).is_ok() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => fs::rename(from, to),
+    }
+}
+
 /// Writes a prepared change. The file must still be as it was when the change was prepared.
 pub fn apply(paths: &Paths, chat_id: &str, proposal: Proposal) -> Result<Change> {
     use std::io::Write;
-    let Proposal { mut change, real, before, after, .. } = proposal;
+    let Proposal { mut change, real, before, after, to_real, .. } = proposal;
     let dir = dir(paths, chat_id)?;
     fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     // The place was checked when the change was prepared; since then (the user was reading the
     // card) no folder on the way may have become a link that leads somewhere else.
-    let same_place = |p: &Path| fs::canonicalize(p).is_ok_and(|now| now == p);
     change.status = "applied".into();
     change.after_sha = sha(&after);
     let record = dir.join(format!("{}.json", change.id));
-    match &before {
-        Some(before) => {
-            // A real file (never a link put there meanwhile), holding what the user was shown.
-            if !same_place(&real) || !fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_file()) || fs::read(&real).ok().as_ref() != Some(before) {
+    // A real file (never a link put there meanwhile), holding what the user was shown.
+    let unchanged = |before: &Vec<u8>| same_place(&real) && fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_file()) && fs::read(&real).ok().as_ref() == Some(before);
+    match (change.kind.as_str(), &before) {
+        ("delete", Some(before)) => {
+            if !unchanged(before) {
+                bail!("'{}' was changed by something else while this was waiting, so it was not deleted. Read the file again", change.path);
+            }
+            // What undo checks for a deleted file: the copy it puts back.
+            change.after_sha = sha(before);
+            let copy = dir.join(format!("{}.before", change.id));
+            crate::paths::write_atomic(&copy, before)?;
+            if let Err(e) = save(paths, chat_id, &change) {
+                let _ = fs::remove_file(&copy);
+                return Err(e);
+            }
+            if let Err(e) = fs::remove_file(&real) {
+                let _ = fs::remove_file(record);
+                let _ = fs::remove_file(&copy);
+                bail!("cannot delete '{}': {e}", change.path);
+            }
+        }
+        ("move", Some(before)) => {
+            let to = to_real.ok_or_else(|| anyhow!("the move has no new place"))?;
+            if !unchanged(before) {
+                bail!("'{}' was changed by something else while this was waiting, so it was not moved. Read the file again", change.path);
+            }
+            change.after_sha = sha(before);
+            change.made_dirs = make_folders(&change, &to)?;
+            if let Err(e) = save(paths, chat_id, &change) {
+                remove_made_folders(Path::new(&change.root), &change);
+                return Err(e);
+            }
+            if let Err(e) = place(&real, &to) {
+                let _ = fs::remove_file(record);
+                remove_made_folders(Path::new(&change.root), &change);
+                bail!("cannot move '{}' to '{}' (something may be there now): {e}", change.path, change.to);
+            }
+        }
+        (_, Some(before)) => {
+            if !unchanged(before) {
                 bail!("'{}' was changed by something else while this change was waiting, so it was not applied. Read the file again", change.path);
             }
             // The copy for undo and the change's record are on disk before the file is touched, so
@@ -290,36 +534,15 @@ pub fn apply(paths: &Paths, chat_id: &str, proposal: Proposal) -> Result<Change>
                 bail!("cannot write '{}': {e}", change.path);
             }
         }
-        None => {
-            // The project folder itself must still be there (it is never made again).
-            if !change.root.is_empty() && !same_place(Path::new(&change.root)) {
-                bail!("the project folder is not where it was, so '{}' was not created", change.path);
-            }
-            if let Some(parent) = real.parent() {
-                // The folders still to be made, one level at a time, under a folder that is still
-                // where it was.
-                let mut missing = Vec::new();
-                let mut at = parent;
-                while fs::symlink_metadata(at).is_err() {
-                    missing.push(at);
-                    at = at.parent().ok_or_else(|| anyhow!("'{}' has no folder", change.path))?;
-                }
-                if !same_place(at) {
-                    bail!("the folder of '{}' now leads somewhere else, so the file was not created", change.path);
-                }
-                for folder in missing.iter().rev() {
-                    fs::create_dir(folder).with_context(|| format!("cannot create the folder of '{}'", change.path))?;
-                }
-                if !same_place(parent) {
-                    bail!("the folder of '{}' now leads somewhere else, so the file was not created", change.path);
-                }
-            }
+        (_, None) => {
+            change.made_dirs = make_folders(&change, &real)?;
             save(paths, chat_id, &change)?;
             // Never over something that appeared meanwhile.
             let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&real) {
                 Ok(file) => file,
                 Err(e) => {
                     let _ = fs::remove_file(record);
+                    remove_made_folders(Path::new(&change.root), &change);
                     bail!("cannot create '{}' (it may exist now): {e}", change.path);
                 }
             };
@@ -328,6 +551,7 @@ pub fn apply(paths: &Paths, chat_id: &str, proposal: Proposal) -> Result<Change>
                 // Made here a moment ago, and not whole: not left behind.
                 let _ = fs::remove_file(&real);
                 let _ = fs::remove_file(record);
+                remove_made_folders(Path::new(&change.root), &change);
                 bail!("cannot write '{}': {e}", change.path);
             }
         }
@@ -335,17 +559,20 @@ pub fn apply(paths: &Paths, chat_id: &str, proposal: Proposal) -> Result<Change>
     Ok(change)
 }
 
-/// Keeps a change the user rejected, so the chat still shows what was proposed.
-pub fn reject(paths: &Paths, chat_id: &str, proposal: Proposal) -> Result<Change> {
+/// Keeps a change the user rejected (or left unanswered when they stopped the answer), so the
+/// chat still shows what was proposed.
+pub fn reject(paths: &Paths, chat_id: &str, proposal: Proposal, unanswered: bool) -> Result<Change> {
     let mut change = proposal.change;
-    change.status = "rejected".into();
+    change.status = if unanswered { "stopped" } else { "rejected" }.into();
     save(paths, chat_id, &change)?;
     Ok(change)
 }
 
 /// Takes an applied change back: the edited file gets its earlier content, a created file is
-/// removed. Only if the file is still exactly as the change left it, so nothing done since is lost.
+/// removed, a deleted file is put back, a moved file goes back. Only if the file is still exactly
+/// as the change left it, so nothing done since is lost.
 pub fn undo(paths: &Paths, chat_id: &str, root: &Path, id: &str) -> Result<Change> {
+    use std::io::Write;
     let mut change = load(paths, chat_id, id)?;
     if change.status != "applied" {
         bail!("this change is not applied (it is {})", change.status);
@@ -353,22 +580,64 @@ pub fn undo(paths: &Paths, chat_id: &str, root: &Path, id: &str) -> Result<Chang
     if !change.root.is_empty() && Path::new(&change.root) != root {
         bail!("this change was made in another project folder ({}), so it can't be undone from here", change.root);
     }
-    let real = crate::project::resolve(root, &change.path).with_context(|| format!("'{}' can't be found in the project any more", change.path))?;
-    if !fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_file()) {
-        bail!("'{}' is not a file any more", change.path);
-    }
-    let now = fs::read(&real).with_context(|| format!("cannot read '{}'", change.path))?;
-    if sha(&now) != change.after_sha {
-        bail!("'{}' was changed after this change was applied, so undoing it would lose that. Nothing was changed", change.path);
-    }
-    if change.created {
-        fs::remove_file(&real).with_context(|| format!("cannot remove '{}'", change.path))?;
-    } else {
-        let before = fs::read(dir(paths, chat_id)?.join(format!("{id}.before"))).map_err(|_| anyhow!("the copy of '{}' from before the change is gone", change.path))?;
-        if let Err(e) = overwrite(&real, &before) {
-            // Half written: as it was a moment ago, so undo can be tried again.
-            let _ = overwrite(&real, &now);
-            bail!("cannot write '{}': {e}", change.path);
+    // Where a file that is gone from its place goes back to: nothing may be there now.
+    let free_place = |path: &str| -> Result<PathBuf> {
+        let real = crate::project::resolve_new(root, path).map_err(|e| match format!("{e:#}") {
+            why if why.ends_with(crate::project::ALREADY_THERE) => anyhow!("'{path}' can't be put back: something is there now. Nothing was changed"),
+            why => anyhow!("'{path}' can't be put back ({why}). Nothing was changed"),
+        })?;
+        if !real.parent().is_some_and(|p| p.is_dir()) {
+            bail!("'{path}' can't be put back: its folder is gone. Nothing was changed");
+        }
+        Ok(real)
+    };
+    // The file as the change left it.
+    let as_left = |path: &str| -> Result<(PathBuf, Vec<u8>)> {
+        let real = crate::project::resolve(root, path).with_context(|| format!("'{path}' can't be found in the project any more"))?;
+        if !fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_file()) {
+            bail!("'{path}' is not a file any more");
+        }
+        let now = fs::read(&real).with_context(|| format!("cannot read '{path}'"))?;
+        if sha(&now) != change.after_sha {
+            bail!("'{path}' was changed after this change was applied, so undoing it would lose that. Nothing was changed");
+        }
+        Ok((real, now))
+    };
+    match change.kind.as_str() {
+        "delete" => {
+            let real = free_place(&change.path)?;
+            let before = fs::read(dir(paths, chat_id)?.join(format!("{id}.before"))).map_err(|_| anyhow!("the copy of '{}' from before it was deleted is gone", change.path))?;
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&real).with_context(|| format!("cannot put '{}' back", change.path))?;
+            if let Err(e) = file.write_all(&before).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = fs::remove_file(&real);
+                bail!("cannot write '{}': {e}", change.path);
+            }
+        }
+        "move" => {
+            let (now_at, _) = as_left(&change.to)?;
+            // (A rename that only changed capitals goes back the same way.)
+            let old_name = change.path.rsplit('/').next().unwrap_or(&change.path);
+            let back = match now_at.with_file_name(old_name) {
+                twin if change.path.to_lowercase() == change.to.to_lowercase() && only_case_differs(&now_at, &twin) => twin,
+                _ => free_place(&change.path)?,
+            };
+            place(&now_at, &back).with_context(|| format!("cannot move '{}' back", change.to))?;
+            remove_made_folders(root, &change);
+        }
+        _ => {
+            let (real, now) = as_left(&change.path)?;
+            if change.created {
+                fs::remove_file(&real).with_context(|| format!("cannot remove '{}'", change.path))?;
+                remove_made_folders(root, &change);
+            } else {
+                let before = fs::read(dir(paths, chat_id)?.join(format!("{id}.before"))).map_err(|_| anyhow!("the copy of '{}' from before the change is gone", change.path))?;
+                if let Err(e) = overwrite(&real, &before) {
+                    // Half written: as it was a moment ago, so undo can be tried again.
+                    let _ = overwrite(&real, &now);
+                    bail!("cannot write '{}': {e}", change.path);
+                }
+            }
         }
     }
     change.status = "undone".into();
@@ -555,6 +824,85 @@ mod tests {
         assert!(propose_create(&root, "src/util/text.rs", "x").unwrap_err().to_string().contains("already exists"));
         undo(&paths, "c1", &root, &c.id).unwrap();
         assert!(!root.join("src/util/text.rs").exists());
+        // The folder made for it goes too; one that holds something else stays.
+        assert!(!root.join("src/util").exists() && root.join("src").is_dir());
+        let c = apply(&paths, "c1", propose_create(&root, "docs/api/a.md", "a\n").unwrap()).unwrap();
+        fs::write(root.join("docs/other.md"), "kept").unwrap();
+        undo(&paths, "c1", &root, &c.id).unwrap();
+        assert!(!root.join("docs/api").exists() && root.join("docs/other.md").is_file());
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_file_is_deleted_and_moved_and_both_are_undone() {
+        let (paths, root, tmp) = project();
+        let was = fs::read(root.join("src/main.rs")).unwrap();
+        // Deleting: always shown first, the card holds the file, undo puts it back as it was.
+        let p = propose_delete(&root, "src/main.rs").unwrap();
+        assert!(p.always_ask && p.change.kind == "delete" && p.change.removed == 4 && p.change.added == 0);
+        let c = apply(&paths, "c1", p).unwrap();
+        assert!(!root.join("src/main.rs").exists());
+        // Something put there meanwhile is not overwritten.
+        fs::write(root.join("src/main.rs"), "new").unwrap();
+        assert!(undo(&paths, "c1", &root, &c.id).unwrap_err().to_string().contains("something is there now"));
+        fs::remove_file(root.join("src/main.rs")).unwrap();
+        assert_eq!(undo(&paths, "c1", &root, &c.id).unwrap().status, "undone");
+        assert_eq!(fs::read(root.join("src/main.rs")).unwrap(), was);
+        // Moving: to a place where nothing is, with its folders; undo brings it back and removes them.
+        fs::write(root.join("src/lib.rs"), "x").unwrap();
+        assert!(propose_move(&root, "src/main.rs", "src/lib.rs").unwrap_err().to_string().contains("already exists"));
+        assert!(propose_move(&root, "src/main.rs", "../out.rs").is_err());
+        assert!(propose_move(&root, "src/main.rs", ".git/hooks/pre-commit").is_err());
+        assert!(propose_move(&root, ".env", "env.txt").is_err());
+        let p = propose_move(&root, "src/main.rs", "app/bin/start.rs").unwrap();
+        assert!(p.always_ask && p.change.kind == "move" && p.change.to == "app/bin/start.rs");
+        let c = apply(&paths, "c1", p).unwrap();
+        assert!(!root.join("src/main.rs").exists());
+        assert_eq!(fs::read(root.join("app/bin/start.rs")).unwrap(), was);
+        undo(&paths, "c1", &root, &c.id).unwrap();
+        assert_eq!(fs::read(root.join("src/main.rs")).unwrap(), was);
+        assert!(!root.join("app").exists());
+        // Only the capitals of the name: works where the disk takes both names for one file too.
+        fs::write(root.join("notes.md"), "n").unwrap();
+        let names = |root: &Path| fs::read_dir(root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect::<Vec<_>>();
+        let p = propose_move(&root, "notes.md", "NOTES.md").unwrap();
+        assert_eq!(p.change.to, "NOTES.md");
+        let c = apply(&paths, "c1", p).unwrap();
+        assert!(names(&root).contains(&"NOTES.md".to_string()) && !names(&root).contains(&"notes.md".to_string()));
+        undo(&paths, "c1", &root, &c.id).unwrap();
+        assert!(names(&root).contains(&"notes.md".to_string()) && !names(&root).contains(&"NOTES.md".to_string()));
+        // A moved file that was changed since stays where it is.
+        let c = apply(&paths, "c1", propose_move(&root, "src/main.rs", "src/start.rs").unwrap()).unwrap();
+        fs::write(root.join("src/start.rs"), "changed").unwrap();
+        assert!(undo(&paths, "c1", &root, &c.id).unwrap_err().to_string().contains("was changed after"));
+        // A file changed while its card was shown is neither deleted nor moved.
+        let p = propose_delete(&root, "src/lib.rs").unwrap();
+        fs::write(root.join("src/lib.rs"), "y").unwrap();
+        assert!(apply(&paths, "c1", p).is_err() && root.join("src/lib.rs").is_file());
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn files_in_other_encodings_are_changed_and_written_back_the_same_way() {
+        let (paths, root, tmp) = project();
+        // UTF-16 with its mark (how some Windows tools write settings and scripts).
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("name = \"olá\"\r\nsize = 1\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        fs::write(root.join("wide.ini"), &wide).unwrap();
+        let c = apply(&paths, "c1", propose_edit(&root, "wide.ini", "size = 1", "size = 2 €").unwrap()).unwrap();
+        let now = fs::read(root.join("wide.ini")).unwrap();
+        assert_eq!(crate::project::decode(&now).unwrap(), ("name = \"olá\"\r\nsize = 2 €\r\n".to_string(), crate::project::Encoding::Utf16Le));
+        undo(&paths, "c1", &root, &c.id).unwrap();
+        assert_eq!(fs::read(root.join("wide.ini")).unwrap(), wide);
+        // One byte a character: every other byte of the file stays as it was.
+        let old: Vec<u8> = b"titulo = \"Ol\xe1\"\nautor = \"Jo\xe3o\"\n\x81\n".to_vec();
+        fs::write(root.join("old.txt"), &old).unwrap();
+        apply(&paths, "c1", propose_edit(&root, "old.txt", "titulo", "nome").unwrap()).unwrap();
+        assert_eq!(fs::read(root.join("old.txt")).unwrap(), b"nome = \"Ol\xe1\"\nautor = \"Jo\xe3o\"\n\x81\n".to_vec());
+        // A character that encoding can't write is refused, and nothing is changed.
+        assert!(propose_edit(&root, "old.txt", "nome", "名前").unwrap_err().to_string().contains("older encoding"));
+        // Not text at all.
+        fs::write(root.join("bin.dat"), [1u8, 0, 2, 0, 3]).unwrap();
+        assert!(propose_edit(&root, "bin.dat", "a", "b").is_err() && propose_delete(&root, "bin.dat").is_err());
         let _ = fs::remove_dir_all(tmp);
     }
 
@@ -571,6 +919,13 @@ mod tests {
         assert!(propose_create(&root, ".vscode/tasks.json", "{}").unwrap().always_ask);
         assert!(propose_create(&root, "docs/.hidden/a.md", "x").unwrap().always_ask);
         assert!(!propose_create(&root, "docs/a.md", "x").unwrap().always_ask);
+        // Files that tools run, under any name they are known by.
+        for run in ["package.json", "sub/Makefile", "build.rs", "Cargo.toml", "tools/setup.sh", "vite.config.ts", "gulpfile.js", "app/App.csproj", "run.PS1"] {
+            assert!(propose_create(&root, run, "x").unwrap().always_ask, "{run}");
+        }
+        for plain in ["src/lib.rs", "config.json", "README.md", "src/build_rs.rs", "notes/makefile.md"] {
+            assert!(!propose_create(&root, plain, "x").unwrap().always_ask, "{plain}");
+        }
         let _ = fs::remove_dir_all(tmp);
     }
 

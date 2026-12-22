@@ -1,6 +1,6 @@
 //! The model catalog: what can be downloaded, what fits this PC, and downloading.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -478,7 +478,6 @@ pub async fn download(
     http: &reqwest::Client,
     paths: &Paths,
     id: &str,
-    join_tool: Option<&Path>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
     let m = find(paths, id).ok_or_else(|| anyhow!("unknown model '{id}'"))?;
@@ -492,8 +491,7 @@ pub async fn download(
         if m.parts.is_empty() {
             download_model_file(app, http, paths, &m, &task, cancel.clone()).await?;
         } else {
-            let tool = join_tool.ok_or_else(|| anyhow!("this model comes in several files and the tool that joins them is missing"))?;
-            download_parts(app, http, paths, &m, tool, &task, cancel.clone()).await?;
+            download_parts(app, http, paths, &m, &task, cancel.clone()).await?;
         }
     }
     if let Some(p) = &m.mmproj {
@@ -562,7 +560,6 @@ async fn download_parts(
     http: &reqwest::Client,
     paths: &Paths,
     m: &CatalogModel,
-    tool: &Path,
     task: &str,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
@@ -594,19 +591,24 @@ async fn download_parts(
     let total = m.parts.iter().fold(0u64, |a, p| a.saturating_add(p.bytes));
     let joined = paths.models().join(format!("{id}.gguf.part"));
     let _ = std::fs::remove_file(&joined);
-    // Joining writes the whole model once more beside its parts.
+    // Each part is removed once it is in the joined file, so the most that is needed beside what
+    // is already downloaded is room for the largest part.
+    let largest = m.parts.iter().map(|p| p.bytes).max().unwrap_or(0);
     if let Some(free) = download::free_space(&paths.models()) {
-        if free < total.saturating_add(1 << 30) {
+        if free < largest.saturating_add(1 << 30) {
             bail!(
                 "Not enough free disk space to join the parts: about {:.1} GB is needed and {:.1} GB is free. \
                  The downloaded parts are kept: free some space and press Download again.",
-                total.saturating_add(1 << 30) as f64 / (1u64 << 30) as f64,
+                largest.saturating_add(1 << 30) as f64 / (1u64 << 30) as f64,
                 free as f64 / (1u64 << 30) as f64
             );
         }
     }
+    // With room for both, the parts are kept until the joined file is whole (a cancel or a
+    // failure then costs no download); otherwise each part is deleted once it is in the joined file.
+    let as_it_goes = download::free_space(&paths.models()).is_some_and(|free| free < total.saturating_add(1 << 30));
     let result: Result<String> = async {
-        crate::import::join(app, tool, &name(0), &joined, total, task, cancel.clone()).await?;
+        crate::import::join(app, (0..n).map(name).collect(), &joined, total, as_it_goes, task, cancel.clone()).await?;
         let check = joined.clone();
         tokio::task::spawn_blocking(move || crate::gguf::read(&check))
             .await?

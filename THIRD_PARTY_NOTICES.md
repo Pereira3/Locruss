@@ -10,7 +10,9 @@ Locruss is built on open-source software. Thank you to their authors.
 | [scraper](https://github.com/rust-scraper/scraper) / html5ever | Reading web pages (finding hidden content) | ISC / MIT or Apache-2.0 |
 | [jiff](https://github.com/BurntSushi/jiff) | Dates and times | MIT or Unlicense |
 | [image](https://github.com/image-rs/image) | Reading and re-saving attached and created images | MIT or Apache-2.0 |
-| [pdf-extract](https://github.com/jrmuizel/pdf-extract) / lopdf | Reading text, and the page pictures of scanned PDFs, from attached PDFs | MIT |
+| [pdf-extract](https://github.com/jrmuizel/pdf-extract) / lopdf | Reading text from attached PDFs | MIT |
+| [hayro](https://github.com/LaurenzV/hayro) (built without its embedded fonts) | Drawing the pages of scanned PDFs as pictures | Apache-2.0 or MIT (its two small colour profiles: CC0) |
+| [calamine](https://github.com/tafia/calamine), [cfb](https://github.com/mdsteele/rust-cfb), [encoding_rs](https://github.com/hsivonen/encoding_rs) | Reading old Excel files (.xls); opening old Office files (.doc, .xls, .ppt); text in older encodings | MIT; MIT; (Apache-2.0 or MIT) and BSD-3-Clause |
 | [fax](https://github.com/pdf-rs/fax) | Decoding black-and-white fax-encoded pages of scanned PDFs | MIT |
 | [socket2](https://github.com/rust-lang/socket2) | Connecting to the sandboxed chat engine's socket file | MIT or Apache-2.0 |
 | Other Rust crates listed in `src-tauri/Cargo.lock` (tokio, reqwest, serde, regex, zip, tar, flate2, libc, sysinfo, windows, sha2, …) | Backend libraries | Mostly MIT and/or Apache-2.0 |

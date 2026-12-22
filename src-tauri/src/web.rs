@@ -472,7 +472,8 @@ pub async fn read_page(url: &str) -> Result<(String, String)> {
         .await
         .map_err(|e| anyhow::Error::new(e.without_url()))
         .context("cannot open the page")?;
-    let resp = resp.error_for_status().context("the site refused the request")?;
+    // (Without the address it ended at: after a redirect that is the site's own text.)
+    let resp = resp.error_for_status().map_err(|e| anyhow::Error::new(e.without_url())).context("the site refused the request")?;
     let ctype = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -480,7 +481,9 @@ pub async fn read_page(url: &str) -> Result<(String, String)> {
         .unwrap_or("")
         .to_lowercase();
     if !(ctype.is_empty() || ctype.contains("html") || ctype.contains("text") || ctype.contains("json") || ctype.contains("xml")) {
-        bail!("this page is not text ({ctype}); it cannot be read");
+        // Only the kind's own characters: the rest of the line is the site's text.
+        let kind: String = ctype.chars().take_while(|c| c.is_ascii_alphanumeric() || "/+.-".contains(*c)).take(40).collect();
+        bail!("this page is not text ({kind}); it cannot be read");
     }
     let mut bytes = Vec::new();
     let mut stream = resp.bytes_stream();

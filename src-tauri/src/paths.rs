@@ -562,7 +562,7 @@ pub fn remove_all_data(paths: &Paths) -> Result<bool> {
         let p = paths.folder(name);
         if is_link(&p) {
             // A link to a folder elsewhere (e.g. models shared with another app): remove only the link.
-            fs::remove_dir(&p).with_context(|| format!("cannot remove the link {}", p.display()))?;
+            fs::remove_dir(&p).or_else(|_| fs::remove_file(&p)).with_context(|| format!("cannot remove the link {}", p.display()))?;
         } else if p.exists() {
             fs::remove_dir_all(&p).with_context(|| format!("cannot delete {}", p.display()))?;
         }

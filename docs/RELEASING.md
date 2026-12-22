@@ -55,12 +55,26 @@ The version number lives only in `package.json`.
    This updates `package.json`, makes a commit and creates the tag, for example `v0.2.0`.
 3. Run `git push --follow-tags`.
 4. GitHub → **Actions → Release**: the run waits for your approval. Click **Review deployments → Approve**.
-5. Wait ~10–15 minutes, then open GitHub → **Releases**. A draft "Locruss v0.2.0" is there with the installer.
-   Check it and click **Publish release**.
+   It has two jobs, Windows first and then Linux, and **each asks for its approval**: approve the second
+   one when the first has finished.
+5. Wait until both are done (~25–30 minutes), then open GitHub → **Releases**. A draft "Locruss v0.2.0" is
+   there with the Windows installer (`_x64-setup.exe`), the Linux files (`.AppImage`, `.deb`) and
+   `latest.json`, the list the app's update check reads. Before publishing, open `latest.json` and check it
+   names both `windows-x86_64` and `linux-x86_64`: only then do both systems see the update. Then click
+   **Publish release**.
 
-**Every release's notes keep one line for people still on Lychnos** (the app's name up to 0.1.3). Their app
-shows "Lychnos X is available" with the newest notes, whichever version that is, so say there:
-*"Lychnos is now Locruss. The update asks before it changes anything, keeps all your chats, models and
+**If the Linux job fails,** the draft still holds a complete Windows release: it can be published as it is
+(Linux users then simply see no update), or the Linux job re-run from the run's page. **To build the Windows
+part again after the Linux job has finished, delete the draft release first and run both jobs again**: a
+Windows job run on its own would leave the Linux entry of `latest.json` pointing at a file that was replaced.
+
+**What the app shows as "what is new"** when it offers an update is not the text you edit on the release
+page: it is the `releaseBody` line in `.github/workflows/release.yml` (the same line in both jobs; keep the
+two identical). To describe a version there, edit that line before tagging.
+
+**That line always keeps its last sentence, for people still on Lychnos** (the app's name up to 0.1.3). Their
+app shows "Lychnos X is available" with that text, whichever version is newest:
+*"Lychnos is now Locruss: the update asks before it changes anything, keeps all your chats, models and
 settings, and lets you go back."*
 
 **The carry-over from Lychnos stays in the code** (`src-tauri/src/rebrand.rs`, the `OLD_*` names in

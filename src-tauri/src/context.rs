@@ -52,7 +52,8 @@ pub fn need_gb(info: &ModelInfo, ctx: u32) -> f64 {
 
 /// The largest context that is useful for this model (its trained limit).
 pub fn max_ctx(info: &ModelInfo) -> u32 {
-    if info.n_ctx_train >= MIN_CTX { info.n_ctx_train } else { 131072 }
+    // (0: the file does not say.)
+    if info.n_ctx_train == 0 { 131072 } else { info.n_ctx_train.max(MIN_CTX) }
 }
 
 /// Picks "Auto": the largest size up to 32K that fits comfortably. If none does, the minimum:

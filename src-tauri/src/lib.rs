@@ -1,5 +1,4 @@
-// Linux has no sandbox, protected file reader or dictation yet: the code only those use is not
-// used there.
+// Some code is only used on Windows (its sandbox, dictation): no warnings about it elsewhere.
 #![cfg_attr(not(windows), allow(dead_code, unused_imports, unused_labels))]
 
 mod attach;
@@ -14,6 +13,8 @@ mod hardware;
 mod hf;
 mod images;
 mod import;
+#[cfg(target_os = "linux")]
+mod linux;
 mod models;
 mod paths;
 mod project;
@@ -698,31 +699,6 @@ async fn add_custom_model(state: State<'_, AppState>, repo: String, path: String
     Ok(model.id)
 }
 
-/// The tool that joins the parts of a split model: `llama-gguf-split`, which comes with the chat
-/// engine in use. Only a file in that engine's own folder is ever run.
-fn join_tool(state: &AppState, paths: &Paths) -> Res<PathBuf> {
-    // The parts are only ever joined inside a sandbox: said before anything is downloaded.
-    if !cfg!(windows) {
-        return Err("A model that comes in several files can only be added on Windows for now. Choose a model that is one file.".into());
-    }
-    let engine = state
-        .settings()
-        .engine
-        .and_then(|id| engine::installed(paths, &id))
-        .ok_or("This model comes in several files. Install an AI engine in Setup first: it brings the tool that joins them.")?;
-    let tool = engine.server_exe().with_file_name(if cfg!(windows) { "llama-gguf-split.exe" } else { "llama-gguf-split" });
-    if !tool.is_file() {
-        return Err("The installed AI engine has no tool to join split models. Update the engine in Setup (Check for engine updates), or remove it and install it again.".into());
-    }
-    if !paths::inside_user_profile(&paths.root) {
-        paths::require_tree_owned_by_me(&engine.bin_dir)
-            .map_err(|e| format!("Locruss won't run the AI engine's tool: {e:#}. Remove the engine in Setup and install it again."))?;
-    }
-    engine::check_unchanged(paths, &engine)
-        .map_err(|e| format!("Locruss won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
-    Ok(tool)
-}
-
 /// Adds a text model from a `.gguf` file that is already on this PC (downloaded elsewhere, or used
 /// with another program). The file is chosen in a dialog shown by Locruss, never named by the page,
 /// and is copied into the data folder, where it is treated like a downloaded model; the original is
@@ -747,45 +723,30 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("That file is not a text model Locruss can load: {e:#}"))?;
-    // A split model is joined with a tool that comes with the chat engine.
-    let tool = if pick.parts.len() > 1 { Some(join_tool(&state, &paths)?) } else { None };
 
     let task = "import".to_string();
     let cancel = state.begin_task(&task)?;
     let part = paths.models().join(format!("{}.gguf.part", pick.id));
-    let copies = paths.models().join(format!("{}.parts", pick.id));
     let dest = models::file_path(&paths, &pick.id);
     let result: anyhow::Result<String> = async {
         std::fs::create_dir_all(paths.models())?;
         let _ = std::fs::remove_file(&part);
-        match &tool {
-            Some(tool) => {
-                // The joining tool runs in the sandbox, which is only let into a folder of Locruss's
-                // own: the parts are copied there first (and removed afterwards).
-                if let Some(free) = download::free_space(&paths.models()) {
-                    let needed = pick.bytes.saturating_mul(2).saturating_add(1 << 30);
-                    if free < needed {
-                        anyhow::bail!(
-                            "Not enough free disk space to import this model: about {:.1} GB is needed while its parts are joined and {:.1} GB is free.",
-                            needed as f64 / (1u64 << 30) as f64,
-                            free as f64 / (1u64 << 30) as f64
-                        );
-                    }
+        if pick.parts.len() > 1 {
+            // The parts are read where they are (and left alone); only the joined model is written.
+            if let Some(free) = download::free_space(&paths.models()) {
+                let needed = pick.bytes.saturating_add(1 << 30);
+                if free < needed {
+                    anyhow::bail!(
+                        "Not enough free disk space to import this model: about {:.1} GB is needed and {:.1} GB is free.",
+                        needed as f64 / (1u64 << 30) as f64,
+                        free as f64 / (1u64 << 30) as f64
+                    );
                 }
-                let _ = std::fs::remove_dir_all(&copies);
-                std::fs::create_dir_all(&copies)?;
-                for from in &pick.parts {
-                    let to = copies.join(from.file_name().ok_or_else(|| anyhow::anyhow!("a part has no name"))?);
-                    let (a, from, t, c) = (app.clone(), from.clone(), task.clone(), cancel.clone());
-                    tokio::task::spawn_blocking(move || import::copy(&a, &from, &to, &t, &c)).await??;
-                }
-                let first = copies.join(pick.parts[0].file_name().ok_or_else(|| anyhow::anyhow!("a part has no name"))?);
-                import::join(&app, tool, &first, &part, pick.bytes, &task, cancel.clone()).await?
             }
-            None => {
-                let (a, from, to, t, c) = (app.clone(), pick.parts[0].clone(), part.clone(), task.clone(), cancel.clone());
-                tokio::task::spawn_blocking(move || import::copy(&a, &from, &to, &t, &c)).await??;
-            }
+            import::join(&app, pick.parts.clone(), &part, pick.bytes, false, &task, cancel.clone()).await?;
+        } else {
+            let (a, from, to, t, c) = (app.clone(), pick.parts[0].clone(), part.clone(), task.clone(), cancel.clone());
+            tokio::task::spawn_blocking(move || import::copy(&a, &from, &to, &t, &c)).await??;
         }
         // The copy must still be a model (this also catches parts that joined into nonsense).
         let check = part.clone();
@@ -796,7 +757,6 @@ async fn import_model(app: AppHandle, state: State<'_, AppState>) -> Res<Option<
         Ok(sha)
     }
     .await;
-    let _ = std::fs::remove_dir_all(&copies);
     state.end_task(&task);
     download::emit_end(&app, &task, result.as_ref().err().map(|e| format!("{e:#}")));
     let sha = match result {
@@ -933,7 +893,7 @@ async fn install_recommended_engine(app: AppHandle, state: State<'_, AppState>, 
 }
 
 /// Why an engine is not in a sandbox on a system where Locruss has none.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) const NO_SANDBOX_HERE: &str = "Locruss has no sandbox on this system yet";
 
 /// A Windows dialog for destructive actions. Shown by the app itself (not the web page), so even
@@ -947,11 +907,13 @@ pub(crate) fn ask_without_sandbox(app: &AppHandle, why: &str) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = why;
-        let text = "On Windows, Locruss runs its AI engines inside a sandbox: a closed space in which the engine can read only its own files and the model, and is kept off the network. Locruss has no such sandbox on Linux yet.\n\n\
-             Here the engine runs with your own rights. Locruss still gives it no way to go online, keeps it on this PC, and passes it none of the keys and tokens other programs keep in your environment. But a model file made to attack the engine could read your files or use the network. Only continue with models you trust, such as the ones in Locruss's own list.\n\n\
-             Your answer is remembered. You can take it back in Setup → AI engines.";
-        let ok = native_confirm(app, "Run the AI engine without a sandbox?", text, "Run without a sandbox");
+        let text = format!(
+            "Locruss normally runs its AI engines inside a sandbox: a closed space in which the engine can read only its own files and the model, and is kept off the network.\n\n\
+             On this PC the engine could not be started inside it ({why}). On Linux the sandbox needs the package \"bubblewrap\", a system that lets ordinary programs make one, and a graphics driver that works inside it.\n\n\
+             Without the sandbox the engine runs with your own rights. Locruss still gives it no way to go online, keeps it on this PC, and passes it none of the keys and tokens other programs keep in your environment. But a model file made to attack the engine could then read your files or use the network. Only continue with models you trust, such as the ones in Locruss's own list.\n\n\
+             Your answer is remembered. You can take it back in Setup → AI engines."
+        );
+        let ok = native_confirm(app, "Run the AI engine without a sandbox?", &text, "Run without a sandbox");
         if ok {
             let _ = state.update_settings(|s| s.run_without_sandbox = true);
         }
@@ -1300,6 +1262,10 @@ async fn create_image(
     shape: String,
     source: Option<String>,
     edit_image: Option<String>,
+    // Other attached pictures to take things from (the first picture is the one that changes).
+    more: Vec<String>,
+    // The part of the first picture that may change, when the user painted one.
+    painted: Option<images::Painted>,
     on_event: Channel<chats::ChatEvent>,
 ) -> Res<String> {
     if chat_id.is_none() {
@@ -1317,6 +1283,12 @@ async fn create_image(
     }
     if source.is_some() && edit_image.is_some() {
         return Err("Edit one image at a time.".into());
+    }
+    if (!more.is_empty() || painted.is_some()) && !editing {
+        return Err("Attach the picture to change first.".into());
+    }
+    if 1 + more.len() > images::MAX_PICTURES || more.iter().any(|id| Some(id) == source.as_ref()) {
+        return Err(format!("At most {} pictures can be used in one edit.", images::MAX_PICTURES));
     }
     let s = state.settings();
     let engine_id = s.image_engine.clone().filter(|id| engine::find(id).is_some_and(|b| b.kind == engine::Kind::Image));
@@ -1349,8 +1321,9 @@ async fn create_image(
     engine::check_unchanged(&paths, &engine)
         .map_err(|e| format!("Locruss won't run this engine: {e:#}. Remove the engine in Setup and install it again."))?;
     // The picture to change must be an image: one attached now, or one already in this chat.
-    if let Some(id) = &source {
-        let list = attach::pending(&paths, std::slice::from_ref(id)).map_err(err)?;
+    let attached: Vec<String> = source.iter().chain(&more).cloned().collect();
+    if !attached.is_empty() {
+        let list = attach::pending(&paths, &attached).map_err(err)?;
         if !list.iter().all(|a| a.kind == "image") {
             return Err("Only images can be edited: attach a picture.".into());
         }
@@ -1400,19 +1373,18 @@ async fn create_image(
         };
         let (chat_key, new_chat) = (chat.id.clone(), chat_id.is_none());
         // The picture to change is stored in the chat (an attached one moves there now).
-        let picture = match (&source, old_image) {
-            (Some(id), _) => attach::commit(&paths, &chat.id, std::slice::from_ref(id)).map_err(err)?.pop(),
-            (None, old) => old,
-        };
-        let mut chat = match chats::add_image_request(&paths, chat, &prompt, picture.clone()) {
+        // (The one to change first: an attached one, or one already in this chat.)
+        let mut pictures: Vec<attach::Attachment> = old_image.into_iter().collect();
+        pictures.extend(attach::commit(&paths, &chat.id, &attached).map_err(err)?);
+        let mut chat = match chats::add_image_request(&paths, chat, &prompt, pictures.clone()) {
             Ok(c) => c,
             Err(e) => {
-                // Not saved: give an attached picture back (ready to send again), and leave no empty new chat.
-                if let Some(id) = &source {
+                // Not saved: give the attached pictures back (ready to send again), and leave no empty new chat.
+                for id in &attached {
                     let _ = attach::uncommit(&paths, &chat_key, id);
-                    if new_chat {
-                        let _ = chats::delete(&paths, &chat_key);
-                    }
+                }
+                if new_chat && !attached.is_empty() {
+                    let _ = chats::delete(&paths, &chat_key);
                 }
                 return Err(err(e));
             }
@@ -1425,17 +1397,25 @@ async fn create_image(
         let started = std::time::Instant::now();
         let made = async {
             std::fs::create_dir_all(&work)?;
-            let reference = match &picture {
-                Some(a) => {
-                    let copy = work.join("source.png");
-                    attach::copy_image_for_engine(&paths, &chat.id, a, &copy)?;
+            let mut references = Vec::new();
+            for (n, a) in pictures.iter().enumerate() {
+                let copy = work.join(if n == 0 { "source.png".to_string() } else { format!("source-{}.png", n + 1) });
+                attach::copy_image_for_engine(&paths, &chat.id, a, &copy)?;
+                if n == 0 {
                     // The new image keeps the shape of the picture being changed.
                     plan.size = images::size_like(plan.side, images::png_size(&copy)?);
-                    Some(copy)
+                }
+                references.push(copy);
+            }
+            let mask = match &painted {
+                Some(p) => {
+                    let file = work.join("mask.png");
+                    p.write_mask(plan.size, &file)?;
+                    Some(file)
                 }
                 None => None,
             };
-            let png = images::generate(&paths, &engine, &model, &prompt, &plan, &work, reference.as_deref(), |p| match p {
+            let png = images::generate(&paths, &engine, &model, &prompt, &plan, &work, &references, mask.as_deref(), |p| match p {
                 images::Progress::Loading => progress(format!("Loading {}…", model.name), None),
                 images::Progress::Step(n, total) => progress(
                     format!("{} the image… step {n} of {total}", if editing { "Editing" } else { "Creating" }),
@@ -1520,10 +1500,7 @@ async fn download_model(app: AppHandle, state: State<'_, AppState>, id: String) 
     known_model(&paths, &id)?;
     let task = format!("model:{id}");
     let cancel = state.begin_task(&task)?;
-    // A model that comes in several files is joined with a tool from the chat engine.
-    let split = models::find(&paths, &id).is_some_and(|m| !m.parts.is_empty() && !models::is_installed(&paths, &id));
-    let tool = if split { Some(join_tool(&state, &paths).inspect_err(|_| state.end_task(&task))?) } else { None };
-    let result = models::download(&app, &state.http, &paths, &id, tool.as_deref(), cancel).await;
+    let result = models::download(&app, &state.http, &paths, &id, cancel).await;
     state.end_task(&task);
     download::emit_end(&app, &task, result.as_ref().err().map(|e| format!("{e:#}")));
     result.map_err(err)?;
@@ -1852,6 +1829,8 @@ fn delete_chat(state: State<AppState>, id: String) -> Res<()> {
 #[tauri::command]
 fn rename_chat(state: State<AppState>, id: String, title: String) -> Res<()> {
     not_in_preview()?;
+    // (An answer being written saves the chat when it ends, and would undo the new name.)
+    not_while_generating(&state)?;
     chats::rename(&state.paths()?, &id, &title).map_err(err)
 }
 
@@ -2128,7 +2107,7 @@ async fn pick_attachments(app: AppHandle, state: State<'_, AppState>) -> Res<Att
         .file()
         .add_filter(
             "Documents and images",
-            &["txt", "md", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "csv", "json", "png", "jpg", "jpeg", "gif", "webp", "bmp", "html", "xml", "log",
+            &["txt", "md", "pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "odt", "ods", "odp", "csv", "json", "png", "jpg", "jpeg", "gif", "webp", "bmp", "html", "xml", "log",
               "py", "rs", "js", "ts", "java", "c", "cpp", "cs", "go", "sql", "yaml", "yml", "toml"],
         )
         .add_filter("All files", &["*"])
@@ -2149,6 +2128,24 @@ async fn attach_pasted(state: State<'_, AppState>, name: String, data: String) -
 #[tauri::command]
 fn set_attachment_pages(state: State<AppState>, id: String, pages: String) -> Res<attach::Attachment> {
     attach::set_pages(&state.paths()?, &id, &pages).map_err(err)
+}
+
+/// Other pages of a scanned PDF whose first pages were attached (and not sent): the scan's
+/// present pages are replaced by the ones chosen. `room`: how many images fit in the message
+/// without them. The file is the one Locruss was given when the scan was attached.
+#[tauri::command]
+async fn set_scan_pages(state: State<'_, AppState>, scan: String, pages: String, room: usize) -> Res<AttachOutcome> {
+    let _held = attaching(&state)?;
+    let added = attach::set_scan_pages(&state.paths()?, &scan, &pages, room).await.map_err(err)?;
+    Ok(AttachOutcome { added, errors: vec![] })
+}
+
+/// The pictures inside an attached document (not sent yet), added as images: at most `room`.
+#[tauri::command]
+async fn add_document_pictures(state: State<'_, AppState>, id: String, room: usize) -> Res<AttachOutcome> {
+    let _held = attaching(&state)?;
+    let added = attach::add_pictures(&state.paths()?, &id, room).await.map_err(err)?;
+    Ok(AttachOutcome { added, errors: vec![] })
 }
 
 #[tauri::command]
@@ -2261,13 +2258,14 @@ async fn clear_folder(app: AppHandle, state: State<'_, AppState>, key: String) -
 }
 
 #[tauri::command]
-fn save_preferences(state: State<AppState>, ctx_size: u32, auto_start: bool, check_updates: bool) -> Res<()> {
+fn save_preferences(state: State<AppState>, ctx_size: u32, auto_start: bool, check_updates: bool, command_minutes: u32) -> Res<()> {
     // 0 = Auto. Explicit sizes are still checked against the model and free memory at start.
     let ctx = if ctx_size == 0 { 0 } else { ctx_size.clamp(context::MIN_CTX, 262_144) };
     state.update_settings(|s| {
         s.ctx_size = ctx;
         s.auto_start = auto_start;
         s.check_updates = check_updates;
+        s.command_minutes = command_minutes.clamp(1, 60);
     })
 }
 
@@ -2293,9 +2291,17 @@ struct UpdateInfo {
 /// Until the GitHub repository is filled in (tauri.conf.json → plugins.updater.endpoints),
 /// updates are switched off instead of failing with a confusing network error.
 fn updates_configured(app: &AppHandle) -> Res<()> {
-    // Only the Windows installer updates itself so far.
-    if !cfg!(windows) {
+    // On Windows the installed app updates itself. On Linux only the AppImage can: it is one file
+    // of the user's, which the update replaces (a package installed with the system's own tools
+    // is updated with them).
+    if !cfg!(any(windows, target_os = "linux")) {
         return Err("Locruss does not update itself on this system yet: new versions are on its releases page.".into());
+    }
+    // (Both: built as an AppImage, and started from one. The second alone could be another
+    // program's AppImage that Locruss was started from.)
+    let as_appimage = tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::AppImage) && std::env::var_os("APPIMAGE").is_some();
+    if cfg!(target_os = "linux") && !as_appimage {
+        return Err("Only the AppImage of Locruss updates itself. This copy was installed another way: get the new version from Locruss's releases page.".into());
     }
     let ok = app.config().plugins.0.get("updater")
         .and_then(|u| u.get("endpoints"))
@@ -2324,6 +2330,10 @@ async fn check_update(app: AppHandle) -> Res<UpdateInfo> {
 #[tauri::command]
 async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     updates_configured(&app)?;
+    // Nothing may be cut off halfway by the restart (a download, an import, an image, a command).
+    if !state.tasks.lock().unwrap().is_empty() {
+        return Err("Wait until what Locruss is doing has finished, or cancel it, then update.".into());
+    }
     let update = app.updater().map_err(|e| e.to_string())?
         .check().await
         .map_err(|e| format!("Could not check for updates: {e}"))?
@@ -2559,6 +2569,8 @@ pub fn run() {
             attach_pasted,
             discard_attachment,
             set_attachment_pages,
+            set_scan_pages,
+            add_document_pictures,
             attachment_thumb,
             open_attachment,
             stop_generation,

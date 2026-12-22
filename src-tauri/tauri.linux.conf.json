@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["deb"],
-    "createUpdaterArtifacts": false,
+    "targets": ["appimage", "deb"],
+    "createUpdaterArtifacts": true,
     "category": "Utility",
     "shortDescription": "A private AI assistant that runs entirely on your PC",
     "linux": {

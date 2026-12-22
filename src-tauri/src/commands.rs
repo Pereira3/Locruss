@@ -28,7 +28,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long a command may run.
-const TIME_LIMIT: Duration = Duration::from_secs(300);
 /// How much of the output is kept while it runs (the end is what matters: older text is dropped).
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 /// How much of it the chat keeps for the user to look at.
@@ -330,7 +329,11 @@ pub fn propose(root: &Path, command: &str, folder: &str) -> Result<Proposal> {
         let unversioned = full.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
         [full.as_str(), unversioned].iter().any(|n| SHELLS.contains(n) || MORE_SHELLS.contains(n)) || full.starts_with("ld-linux") || full.starts_with("ld-musl")
     };
-    if is_shell(&exe) || std::fs::canonicalize(&exe).is_ok_and(|real| is_shell(&real)) {
+    // (On small Linux systems every tool is one program under many names, "busybox": there the
+    // name asked for is what counts.)
+    let many_in_one = |real: &Path| real.file_name().is_some_and(|n| ["busybox", "toybox"].contains(&n.to_string_lossy().to_lowercase().as_str()));
+    let asked = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if is_shell(&exe) || std::fs::canonicalize(&exe).is_ok_and(|real| is_shell(&real) && !(many_in_one(&real) && !["busybox", "toybox"].contains(&asked.as_str()))) {
         bail!("'{}' is not run from here: it would start other commands or reach other computers. Run the program you need directly", stem(&exe));
     }
     // Code given on the command line runs whatever it says: the user is told to read it.
@@ -379,6 +382,14 @@ pub fn propose(root: &Path, command: &str, folder: &str) -> Result<Proposal> {
             "rev-parse", "describe", "remote", "fetch", "pull", "push", "merge", "reset", "init", "mv", "rm", "shortlog", "reflog", "cherry-pick", "revert",
             "clean", "version", "help", "cat-file", "apply", "worktree", "clone", "config", "bisect", "submodule", "filter-branch", "rebase", "difftool", "mergetool",
         ];
+        // The project's own Git settings can name programs that Git then starts (filters, an
+        // outside diff or merge tool, hooks): said on the card, since the command does not show it.
+        let settings = std::fs::read(root.join(".git").join("config")).map(|b| String::from_utf8_lossy(&b[..b.len().min(256 * 1024)]).to_lowercase()).unwrap_or_default();
+        let names_programs = ["[filter", "[alias", "[difftool", "[mergetool", "external", "textconv", "sshcommand", "editor", "pager", "hookspath", "askpass", "program", "fsmonitor", "driver"].iter().any(|w| settings.contains(w));
+        let has_hooks = std::fs::read_dir(root.join(".git").join("hooks")).into_iter().flatten().flatten().any(|e| !e.file_name().to_string_lossy().ends_with(".sample"));
+        if names_programs || has_hooks {
+            notes.push("This project's own Git settings or hooks name programs that Git may start with this command. Only run it in a project you trust.".to_string());
+        }
         if starts_others {
             notes.push("This git command can start other programs: read all of it before running.".to_string());
         } else if let Some(v) = verb.filter(|v| !KNOWN.contains(&v.as_str())) {
@@ -421,7 +432,7 @@ fn is_secret_var(name: &str) -> bool {
     if n.starts_with("GIT_AUTHOR_") || n.starts_with("GIT_COMMITTER_") || n == "SESSIONNAME" {
         return false;
     }
-    ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "AUTH", "COOKIE", "SESSION", "DATABASE_URL", "CONNECTION_STRING", "CONNSTR"]
+    ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "AUTH", "COOKIE", "SESSION", "DATABASE_URL", "CONNECTION_STRING", "CONNSTR", "PASSPHRASE", "WEBHOOK"]
         .iter()
         .any(|w| n.contains(w))
         || ["_KEY", "_PASS", "_PWD", "_PAT", "_DSN"].iter().any(|end| n.ends_with(end))
@@ -610,8 +621,8 @@ pub fn end_all() {
     }
 }
 
-/// On Linux: the group of programs a command starts, all ended together. (Their memory is not
-/// limited yet, and a program that leaves the group on purpose is not ended with it.)
+/// On Linux: the group of programs a command starts, all ended together. (A program that leaves
+/// the group on purpose is not ended with it.)
 #[cfg(not(windows))]
 struct Job {
     group: i32,
@@ -639,9 +650,17 @@ impl Drop for Job {
     }
 }
 
-fn command(proposal: &Proposal, internet: bool) -> std::process::Command {
+/// `before` is put in front of the command line (Linux: what sets the memory limit).
+fn command(proposal: &Proposal, internet: bool, before: &[std::ffi::OsString]) -> std::process::Command {
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new(&proposal.exe);
+    let mut cmd = match before.split_first() {
+        Some((first, rest)) => {
+            let mut cmd = Command::new(first);
+            cmd.args(rest).arg(&proposal.exe);
+            cmd
+        }
+        None => Command::new(&proposal.exe),
+    };
     cmd.args(&proposal.args)
         .current_dir(&proposal.cwd)
         .env_clear()
@@ -652,14 +671,19 @@ fn command(proposal: &Proposal, internet: bool) -> std::process::Command {
         .stderr(Stdio::piped());
     // On Linux the programs it starts in turn are found the same way: never from a folder of
     // the project, or from one that depends on where it runs.
-    #[cfg(not(windows))]
-    if let Some(path) = std::env::var_os("PATH") {
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
         let kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute() && std::fs::canonicalize(d).is_ok_and(|real| !real.starts_with(&proposal.root))).collect();
-        // (An empty PATH would mean "the folder it runs in".)
         match std::env::join_paths(&kept) {
-            Ok(joined) if !kept.is_empty() => cmd.env("PATH", joined),
-            _ => cmd.env("PATH", "/usr/bin:/bin"),
-        };
+            Ok(joined) if !kept.is_empty() => {
+                cmd.env("PATH", joined);
+            }
+            // (An empty PATH would mean "the folder it runs in".)
+            _ if cfg!(not(windows)) => {
+                cmd.env("PATH", "/usr/bin:/bin");
+            }
+            _ => {}
+        }
     }
     cmd
 }
@@ -674,7 +698,7 @@ fn start(proposal: &Proposal, internet: bool, memory: usize) -> Result<(std::pro
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
     let job = Job::new(memory)?;
-    let mut child = command(proposal, internet)
+    let mut child = command(proposal, internet, &[])
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED)
         .spawn()
         .map_err(|e| anyhow::anyhow!("the command could not be started: {e}"))?;
@@ -688,10 +712,24 @@ fn start(proposal: &Proposal, internet: bool, memory: usize) -> Result<(std::pro
 }
 
 /// Starts a prepared command in a group of its own, so that it and what it starts end together.
+/// On Linux under a memory limit for all of them, where the system applies one for ordinary
+/// users (elsewhere it runs without: the time limit and Stop still end it).
 #[cfg(not(windows))]
-fn start(proposal: &Proposal, internet: bool, _memory: usize) -> Result<(std::process::Child, Job)> {
+fn start(proposal: &Proposal, internet: bool, memory: usize) -> Result<(std::process::Child, Job)> {
     use std::os::unix::process::CommandExt;
-    let mut cmd = command(proposal, internet);
+    #[cfg(target_os = "linux")]
+    let before = crate::linux::memory_cap(memory as u64).unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    let (before, _) = (Vec::new(), memory);
+    let mut cmd = command(proposal, internet, &before);
+    // (What sets the limit finds the system's group manager through these two.)
+    if !before.is_empty() {
+        for name in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+    }
     unsafe {
         cmd.pre_exec(|| {
             // A session of its own: a group that can be ended together, and no terminal to ask
@@ -716,8 +754,8 @@ fn start(proposal: &Proposal, internet: bool, _memory: usize) -> Result<(std::pr
 
 /// Runs a prepared command and waits for it (up to the time limit, or until `cancel`).
 /// `memory` is the most memory the command and what it starts may use together, in bytes
-/// (on Windows).
-pub fn run(proposal: &Proposal, internet: bool, memory: usize, cancel: &AtomicBool) -> Result<Outcome> {
+/// (on Windows, and on Linux where the system applies such a limit for ordinary users).
+pub fn run(proposal: &Proposal, internet: bool, memory: usize, time_limit: Duration, cancel: &AtomicBool) -> Result<Outcome> {
     use std::io::Read;
     let (mut child, job) = start(proposal, internet, memory)?;
     let started = Instant::now();
@@ -749,7 +787,14 @@ pub fn run(proposal: &Proposal, internet: bool, memory: usize, cancel: &AtomicBo
     let (mut timed_out, mut stopped, mut problem) = (false, false, None);
     let code = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.code(),
+            Ok(Some(status)) => {
+                // Ended by the system, not by Locruss: on Linux that is how the memory limit shows.
+                #[cfg(unix)]
+                if std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGKILL) {
+                    problem = Some("the system ended it, most likely because it used more memory than Locruss allows a command".to_string());
+                }
+                break status.code();
+            }
             Ok(None) => {}
             Err(e) => {
                 problem = Some(format!("Locruss could no longer follow it, so it was ended ({e})"));
@@ -759,7 +804,7 @@ pub fn run(proposal: &Proposal, internet: bool, memory: usize, cancel: &AtomicBo
         }
         if cancel.load(Ordering::Relaxed) {
             stopped = true;
-        } else if started.elapsed() > TIME_LIMIT {
+        } else if started.elapsed() > time_limit {
             timed_out = true;
         }
         if stopped || timed_out {
@@ -880,11 +925,11 @@ mod tests {
         let (root, tmp) = project();
         let cancel = AtomicBool::new(false);
         let memory = 2 * 1024 * 1024 * 1024;
-        let out = run(&propose(&root, "tools/hello.cmd", "").unwrap(), false, memory, &cancel).unwrap();
+        let out = run(&propose(&root, "tools/hello.cmd", "").unwrap(), false, memory, Duration::from_secs(300), &cancel).unwrap();
         assert_eq!(out.code, Some(0));
         assert!(out.output.contains("hello from the project") && !out.timed_out && !out.stopped, "{out:?}");
         // The exit code of a program that fails, and where it ran.
-        let out = run(&propose(&root, "where no-such-program-xyz", "tools").unwrap(), false, memory, &cancel).unwrap();
+        let out = run(&propose(&root, "where no-such-program-xyz", "tools").unwrap(), false, memory, Duration::from_secs(300), &cancel).unwrap();
         assert_ne!(out.code, Some(0));
         // Stop ends it at once.
         std::fs::write(root.join("tools/wait.cmd"), "@ping -n 30 127.0.0.1 >nul\r\n").unwrap();
@@ -895,7 +940,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(700));
             flag.store(true, Ordering::Relaxed);
         });
-        let out = run(&p, false, memory, &stop).unwrap();
+        let out = run(&p, false, memory, Duration::from_secs(300), &stop).unwrap();
         assert!(out.stopped && out.code.is_none() && out.seconds < 10.0, "{out:?}");
         let _ = std::fs::remove_dir_all(tmp);
     }
@@ -916,6 +961,27 @@ mod tests {
         script("tools/wait.sh", "#!/bin/sh\nsleep 30 &\necho $! > started.txt\nsleep 30\n");
         std::fs::write(root.join("notes.txt"), "x\n").unwrap();
         (std::fs::canonicalize(&root).unwrap(), tmp)
+    }
+
+    /// `cargo test --lib -- --ignored trial_command_memory --nocapture` on a Linux PC, as an
+    /// ordinary signed-in user: a command under the memory limit, and one that goes over it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn trial_command_memory() {
+        let (root, tmp) = project();
+        let cancel = AtomicBool::new(false);
+        let limit = 300 * 1024 * 1024;
+        println!("TRIAL limit in front: {:?}", crate::linux::memory_cap(limit as u64).map(|p| p.len()));
+        let out = run(&propose(&root, "cat /proc/self/cgroup", "").unwrap(), false, limit, Duration::from_secs(60), &cancel).unwrap();
+        println!("TRIAL group: code {:?} | {}", out.code, out.output.trim());
+        let out = run(&propose(&root, "tools/hello.sh", "").unwrap(), false, limit, Duration::from_secs(60), &cancel).unwrap();
+        println!("TRIAL script: code {:?} | {}", out.code, out.output.trim());
+        let out = run(&propose(&root, "python3 -c \"x=bytearray(600*1024*1024);print(len(x))\"", "").unwrap(), false, limit, Duration::from_secs(60), &cancel).unwrap();
+        println!("TRIAL too much: code {:?} | problem {:?} | {}", out.code, out.problem, out.output.trim());
+        let out = run(&propose(&root, "python3 -c \"x=bytearray(100*1024*1024);print(len(x))\"", "").unwrap(), false, limit, Duration::from_secs(60), &cancel).unwrap();
+        println!("TRIAL within: code {:?} | problem {:?} | {}", out.code, out.problem, out.output.trim());
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[cfg(unix)]
@@ -969,11 +1035,11 @@ mod tests {
     fn on_linux_a_command_runs_and_stop_ends_everything_it_started() {
         let (root, tmp) = project();
         let cancel = AtomicBool::new(false);
-        let out = run(&propose(&root, "tools/hello.sh", "").unwrap(), false, 0, &cancel).unwrap();
+        let out = run(&propose(&root, "tools/hello.sh", "").unwrap(), false, 0, Duration::from_secs(300), &cancel).unwrap();
         assert_eq!(out.code, Some(0));
         assert!(out.output.contains("hello from the project") && !out.timed_out && !out.stopped, "{out:?}");
         // The exit code of a program that fails, and where it ran.
-        let out = run(&propose(&root, "ls no-such-file-xyz", "tools").unwrap(), false, 0, &cancel).unwrap();
+        let out = run(&propose(&root, "ls no-such-file-xyz", "tools").unwrap(), false, 0, Duration::from_secs(300), &cancel).unwrap();
         assert!(out.code.is_some_and(|c| c != 0) && out.output.contains("no-such-file-xyz"), "{out:?}");
         // Stop ends it at once, and the program it had started in the background with it.
         let p = propose(&root, "tools/wait.sh", "").unwrap();
@@ -983,7 +1049,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(700));
             flag.store(true, Ordering::Relaxed);
         });
-        let out = run(&p, false, 0, &stop).unwrap();
+        let out = run(&p, false, 0, Duration::from_secs(300), &stop).unwrap();
         assert!(out.stopped && out.code.is_none() && out.seconds < 10.0, "{out:?}");
         let background: i32 = std::fs::read_to_string(root.join("started.txt")).unwrap().trim().parse().unwrap();
         std::thread::sleep(Duration::from_millis(300));

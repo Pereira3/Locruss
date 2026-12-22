@@ -346,6 +346,24 @@ impl Running {
 /// - `work_dir`: the only folder it can write to (and read anything private from).
 /// - `memory`: the most memory it may use, in bytes.
 /// - `keep_env`: which of Locruss's own environment variables it is given.
+/// The environment of a sandboxed program: Locruss's own, without what `keep` leaves out, plus
+/// `extra` ("NAME=value\0…\0").
+fn environment(keep: impl Fn(&str) -> bool, extra: &[(&str, &str)]) -> Vec<u16> {
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().filter(|(k, _)| !k.is_empty() && keep(&k.to_string_lossy())).collect();
+    vars.retain(|(k, _)| !extra.iter().any(|(name, _)| k.to_string_lossy().eq_ignore_ascii_case(name)));
+    vars.extend(extra.iter().map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v))));
+    vars.sort_by_key(|(k, _)| k.to_string_lossy().to_uppercase());
+    let mut env: Vec<u16> = Vec::new();
+    for (k, v) in &vars {
+        env.extend(k.encode_wide());
+        env.push(b'=' as u16);
+        env.extend(v.encode_wide());
+        env.push(0);
+    }
+    env.extend([0, 0]);
+    env
+}
+
 pub fn start(
     exe: &Path,
     args: &[&OsStr],
@@ -377,20 +395,7 @@ pub fn start(
     cmdline.push(0);
     let app = wide(exe.as_os_str());
     let cwd = wide(cwd.as_os_str());
-    // Its environment: Locruss's own, without what `keep_env` leaves out ("NAME=value\0…\0").
-    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> =
-        std::env::vars_os().filter(|(k, _)| !k.is_empty() && keep_env(&k.to_string_lossy())).collect();
-    vars.retain(|(k, _)| !extra_env.iter().any(|(name, _)| k.to_string_lossy().eq_ignore_ascii_case(name)));
-    vars.extend(extra_env.iter().map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v))));
-    vars.sort_by_key(|(k, _)| k.to_string_lossy().to_uppercase());
-    let mut env: Vec<u16> = Vec::new();
-    for (k, v) in &vars {
-        env.extend(k.encode_wide());
-        env.push(b'=' as u16);
-        env.extend(v.encode_wide());
-        env.push(0);
-    }
-    env.extend([0, 0]);
+    let env = environment(keep_env, extra_env);
 
     unsafe {
         // Two pipes for what it prints. Only their writing ends are handed to it.
@@ -564,6 +569,7 @@ pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout:
             return Err(e.into());
         }
 
+        let reader_env = environment(crate::server::sandbox_env, &[]);
         let mut si = STARTUPINFOEXW::default();
         si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         si.lpAttributeList = attrs;
@@ -574,8 +580,9 @@ pub fn run(exe: &Path, args: &[&OsStr], work_dir: &Path, memory: usize, timeout:
             None,
             None,
             false, // no handles are passed on
-            CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-            None,
+            CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | windows::Win32::System::Threading::CREATE_UNICODE_ENVIRONMENT,
+            // Only what Windows programs need: none of the keys and tokens other tools keep there.
+            Some(reader_env.as_ptr() as *const _),
             PCWSTR(cwd.as_ptr()),
             &si.StartupInfo,
             &mut pi,

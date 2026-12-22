@@ -123,7 +123,7 @@
           <div class="card">
             <h2>Engines: the programs that run the AI</h2>
             <p>A model is only a large data file. An <b>engine</b> is the program that loads it and does the work.
-              Locruss uses two, because text and pictures are produced in different ways:</p>
+              Locruss uses two, because text and pictures are produced in different ways (and an optional third for dictation):</p>
             <dl>
               <dt>Text engine</dt>
               <dd>Runs the models that chat, write code and read images (llama.cpp). You need this one.</dd>
@@ -164,7 +164,7 @@
             <p>The buttons under the message box:</p>
             <dl>
               <dt>📎 Attach</dt>
-              <dd>Add text or code files, PDF (you can choose which pages to send), Word, Excel, PowerPoint, OpenDocument files or images (you can also drop files on the window or paste a screenshot).
+              <dd>Add text or code files, PDF (you can choose which pages to send), Word, Excel, PowerPoint (also the old .doc, .xls and .ppt), OpenDocument files or images (you can also drop files on the window or paste a screenshot). A scanned PDF is added as pictures of its pages: the button beside the first one chooses which pages. A document that holds pictures has a <b>＋ pictures</b> button that adds them as images.
                 <b>Reading images</b> needs a model that can see images: many text models can't. Choose one in
                 Setup → Models for each task → <i>Reading images</i>. Reading an image is different from creating one.</dd>
               <dt>&lt;/&gt; Code</dt>
@@ -179,13 +179,14 @@
                 <b>nothing is written until you press Apply</b>. Every applied change has <b>Undo</b> (Locruss keeps a
                 copy of the file as it was), which works as long as the file was not changed again since. In the line
                 above the message box, <b>Changes: ask me first</b> can be switched to apply changes at once in that
-                chat; it is off again when Locruss is closed, and files of tool settings (names starting with a dot)
-                are always shown first. It can also <b>propose a command</b> to run in the folder, such as the
+                chat; it is off again when Locruss is closed, and files that tools run or read their settings from (names
+                starting with a dot, <code>package.json</code>, a <code>Makefile</code>, scripts and the like) are always shown first. It can also <b>propose a command</b> to run in the folder, such as the
                 project's tests or build: the chat shows the exact command and <b>nothing runs until you press
                 Run</b>, every time (this is never automatic). A command is one program with its arguments, with no
                 pipes or chaining, and it runs as you, so read it first. <b>Run</b> tells common tools to stay
                 offline; <b>Run with internet access</b> is for a command that needs it. A command is ended after
-                five minutes or with Stop. The AI cannot delete files itself. Files that usually hold passwords
+                five minutes (Settings has longer limits) or with Stop. The AI can also propose to <b>delete, move or rename</b> a
+                file: that is always shown first, also with automatic approval, and can be undone. Files that usually hold passwords
                 or keys (such as <code>.env</code>) are never read or written, and web search is not used in such a chat, also after the folder is removed. The chat
                 shows every file it read and every search it made. A project folder needs a coding model, because general models guess too
                 much about code they have not read. Check what it says against the code: local models make mistakes.
@@ -193,7 +194,9 @@
               <dt>🎨 Image</dt>
               <dd>Your message becomes the description of a <b>picture to create</b> (choose Square, Wide or Tall).
                 To <b>edit</b> a picture, attach it (or use ✏️ Edit on a picture in the chat) and describe the change,
-                e.g. “make it night”. Editing needs an image model that can edit: some can only create
+                e.g. “make it night”. <b>🖌 Area</b> on that picture lets you paint the part to change, and the rest
+                stays exactly as it is. Up to two more attached pictures can be used in the change (“put the hat from
+                the second picture on the dog”). Editing needs an image model that can edit: some can only create
                 (Setup → Models for each task → <i>Editing images</i>).</dd>
               <dt>🌐 Web</dt>
               <dd>Lets the AI search the internet and read pages for this chat. Off by default. Each search is shown to you first, and is only sent if you allow it.</dd>
@@ -355,6 +358,10 @@
             <label class="row">
               <span>Start the AI automatically when the app opens</span>
               <input id="pref-auto" type="checkbox" />
+            </label>
+            <label class="row">
+              <span>Time limit for a command in a coding chat <span class="muted small">(a command you approved is ended after this long)</span></span>
+              <select id="pref-cmd-minutes"><option value="5">5 minutes (default)</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select>
             </label>
           </div>
           <div class="card">

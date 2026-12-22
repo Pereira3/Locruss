@@ -202,11 +202,14 @@ const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 /// Free bytes on the disk that holds `path` (the disk with the longest matching mount point).
 pub(crate) fn free_space(path: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    let target = path.to_string_lossy().to_lowercase();
+    // By whole folder names ("/mnt/data2" is not on the disk at "/mnt/data"); Windows does not
+    // tell upper from lower case in them.
+    let lower = |p: &Path| std::path::PathBuf::from(if cfg!(windows) { p.to_string_lossy().to_lowercase() } else { p.to_string_lossy().to_string() });
+    let target = lower(path);
     disks
         .list()
         .iter()
-        .filter(|d| target.starts_with(&d.mount_point().to_string_lossy().to_lowercase()))
+        .filter(|d| target.starts_with(lower(d.mount_point())))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.available_space())
 }

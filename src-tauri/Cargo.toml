@@ -33,6 +33,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Linux engines are published as .tar.gz files.
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
+encoding_rs = "0.8"
 sysinfo = "0.37"
 sha2 = "0.10"
 getrandom = "0.3"
@@ -44,6 +45,9 @@ pdf-extract = "0.12"
 socket2 = "0.6"
 base64 = "0.22"
 fax = "0.3.0"
+hayro = { version = "0.10", default-features = false }
+cfb = "0.17.0"
+calamine = { version = "0.40.0", default-features = false }
 
 # Linux: ending a command with everything it started, and who owns a file.
 [target.'cfg(unix)'.dependencies]

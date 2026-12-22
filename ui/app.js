@@ -156,7 +156,7 @@ function useAsMessage(text) {
 
 /// Locruss always keeps its data in its own "LocrussData" folder inside the folder the user
 /// picks, so it never mixes with (or deletes) other files there.
-const dataFolderIn = (p) => p.replace(/[\\/]$/, "") + (/[\\/](Locruss|Lychnos)Data$/i.test(p) ? "" : "\\LocrussData");
+const dataFolderIn = (p) => p.replace(/[\\/]$/, "") + (/[\\/](Locruss|Lychnos)Data$/i.test(p) ? "" : (p.includes("\\") ? "\\" : "/") + "LocrussData");
 
 async function boot() {
   const b = await invoke("bootstrap");
@@ -470,7 +470,7 @@ function renderSetup() {
 
   // Known once the engine has been started since Locruss was opened.
   const chatBoxed = ov.chatSandbox == null ? "" : ov.chatSandbox === "on"
-    ? `<div class="muted small">🔒 The engine was last started blocked from the network by Windows.</div>`
+    ? `<div class="muted small">🔒 The engine was last started blocked from the network by ${ov.os === "windows" ? "Windows" : "the system (in a sandbox)"}.</div>`
     : `<div class="muted small">The engine was started without ${ov.os === "windows" ? "Windows' network block" : "a sandbox"} on this PC (${esc(ov.chatSandbox)}). It still only listens on this PC, behind a key.${ov.settings.runWithoutSandbox ? ` <button class="btn small" data-sandbox-ask="1" title="Locruss asks again before it next runs an engine without the sandbox.">Ask me again</button>` : ""}</div>`;
   $("#engines").innerHTML = engineItems(ov.engines, rec, ov.settings.engine, "text") + chatBoxed;
   renderImageSetup();
@@ -542,7 +542,7 @@ function renderImageSetup() {
   };
   // Known once an image has been made since Locruss was opened.
   const boxed = ov.imageSandbox == null ? "" : ov.imageSandbox === "on"
-    ? `<div class="muted small">🔒 The last image was made with the image engine blocked from the network by Windows.</div>`
+    ? `<div class="muted small">🔒 The last image was made with the image engine blocked from the network by ${ov.os === "windows" ? "Windows" : "the system (in a sandbox)"}.</div>`
     : `<div class="muted small">The image engine ran without ${ov.os === "windows" ? "Windows' network block" : "a sandbox"} on this PC (${esc(ov.imageSandbox)}). It still opens no connection: Locruss never gives it the options for that.${ov.settings.runWithoutSandbox ? ` <button class="btn small" data-sandbox-ask="1" title="Locruss asks again before it next runs an engine without the sandbox.">Ask me again</button>` : ""}</div>`;
   $("#image-engines").innerHTML = engineItems(ov.imageEngines, rec, ov.settings.imageEngine, "image") + boxed;
   const smallest = Math.min(...ov.imageModels.map((m) => m.needGb));
@@ -876,7 +876,7 @@ $("#hf-form").onsubmit = async (e) => {
 function renderHfResults(r) {
   const head = `<div class="hf-head"><b>${esc(r.repo)}</b> · License: <a href="https://huggingface.co/${esc(r.repo)}">${esc(r.license || "see the model page")}</a>
     <div class="muted small">Pick a size. Smaller files are faster and need less memory; larger ones are a bit smarter.
-    ${r.files.some((f) => f.partCount) ? " Sizes marked “in parts” are downloaded as several files and joined into one; while that happens they need about twice their size in free disk space." : ""}
+    ${r.files.some((f) => f.partCount) ? " Sizes marked “in parts” are downloaded as several files and joined into one; that needs room for one more part beside the model itself." : ""}
     ${r.splitFilesSkipped ? ` ${r.splitFilesSkipped} files of split models are not shown (a part is missing or can't be verified).` : ""}
     ${r.mmproj && r.revision ? ` This model can also see images (adds ${r.mmproj.downloadGb} GB).` : ""}</div></div>`;
   const rows = r.files.map((f) => {
@@ -937,6 +937,7 @@ async function renderSettings() {
   const ov = ui.overview || (await call("overview"));
   await renderContextOptions();
   $("#pref-auto").checked = ov.settings.autoStart;
+  $("#pref-cmd-minutes").value = [5, 15, 30, 60].includes(ov.settings.commandMinutes) ? String(ov.settings.commandMinutes) : "5";
   $("#pref-updates").checked = ov.settings.checkUpdates;
   if (ov.os !== "windows") {
     // No installer of Locruss's own there: the program is removed the way it was installed.
@@ -999,6 +1000,7 @@ async function renderContextOptions() {
 const savePrefs = () => call("save_preferences", {
   ctxSize: Number($("#pref-ctx").value),
   autoStart: $("#pref-auto").checked,
+  commandMinutes: Number($("#pref-cmd-minutes").value),
   checkUpdates: $("#pref-updates").checked,
 }).then(() => { refresh(); toast("Saved. A new context size applies the next time the AI starts."); });
 $("#pref-updates").onchange = savePrefs;
@@ -1053,6 +1055,7 @@ $("#pref-ctx").onchange = async () => {
   savePrefs();
 };
 $("#pref-auto").onchange = savePrefs;
+$("#pref-cmd-minutes").onchange = savePrefs;
 
 $("#set-root-change").onclick = async () => {
   const picked = await call("pick_folder");
@@ -1201,7 +1204,8 @@ function messageEl(m) {
       none.textContent = "No files were changed by this answer.";
       bubble.appendChild(none);
     }
-    if (m.stats) {
+    // (A stopped answer keeps only how full the chat is: no speed to show.)
+    if (m.stats?.tokens) {
       const meta = document.createElement("div");
       meta.className = "msg-meta";
       meta.textContent = `${m.stats.tokens} tokens · ${m.stats.tokensPerSecond} tokens/s`;
@@ -1319,9 +1323,12 @@ function renderPending() {
     x.textContent = "✕";
     x.title = "Don't edit this picture";
     x.onclick = () => { ui.editSource = null; renderPending(); renderImageToggle(); };
-    el.append(n, x);
+    el.append(n, areaButton(ui.editSource), x);
     editing.push(el);
   }
+  // A painted area belongs to the picture that changes: gone when that is another picture.
+  const changes = pictureToChange();
+  if (ui.painted && ui.painted.of !== changes?.id) ui.painted = null;
   box.replaceChildren(...editing, ...ui.pending.map((a) => {
     const el = document.createElement("div");
     el.className = "att";
@@ -1347,6 +1354,10 @@ function renderPending() {
     x.onclick = () => { ui.pending = ui.pending.filter((p) => p.id !== a.id); invoke("discard_attachment", { id: a.id }).catch(() => {}); renderPending(); };
     el.append(n, i);
     if (a.pages > 1) el.append(pagesChooser(a));
+    // A scan's pages are images of their own: the first one carries the button that chooses which.
+    if (a.scan && a.scanPages > 1 && ui.pending.find((p) => p.scan === a.scan) === a) el.append(scanChooser(a));
+    if (a.pictures > 0) el.append(picturesButton(a));
+    if (ui.imageMode && a === changes) el.append(areaButton(a));
     el.append(x);
     return el;
   }), ...placeholders);
@@ -1403,6 +1414,210 @@ function pagesChooser(a) {
     b.replaceWith(box);
     box.focus();
     box.select();
+  };
+  return b;
+}
+
+// With 🎨 Image on: the picture the message will change (others attached with it are only used).
+function pictureToChange() {
+  return ui.editSource || (ui.imageMode ? ui.pending.find((a) => a.kind === "image") : null) || null;
+}
+
+// On the picture that will change: opens the painter, to change only a part of it.
+function areaButton(pic) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "att-pages";
+  const on = ui.painted?.of === pic.id;
+  b.textContent = on ? "🖌 Area ✓" : "🖌 Area";
+  b.title = on ? "Only the painted part will change. Click to paint again, or to clear it." : "Paint the part of the picture to change (the rest stays exactly as it is)";
+  b.onclick = () => paintArea(pic);
+  return b;
+}
+
+// The painter: the picture with a layer to paint on. What is painted is kept as a grid of cells
+// (at most 128 on the long side), which is all the image engine needs.
+function paintArea(pic) {
+  if (!pic.thumb || !pic.thumb.startsWith("data:image/png;base64,")) { hint("This picture can't be shown to paint on.", true); return; }
+  const back = document.activeElement;
+  const wrap = document.createElement("div");
+  wrap.className = "modal";
+  wrap.setAttribute("role", "dialog");
+  wrap.setAttribute("aria-modal", "true");
+  wrap.setAttribute("aria-label", "Paint the part of the picture to change");
+  const card = document.createElement("div");
+  card.className = "card painter";
+  const title = document.createElement("p");
+  title.textContent = "Paint over the part to change. The rest of the picture stays exactly as it is.";
+  const stage = document.createElement("div");
+  stage.className = "painter-stage";
+  const img = document.createElement("img");
+  img.alt = pic.name;
+  const canvas = document.createElement("canvas");
+  stage.append(img, canvas);
+  const tools = document.createElement("div");
+  tools.className = "painter-tools";
+  const size = document.createElement("input");
+  size.type = "range"; size.min = "2"; size.max = "24"; size.value = "8";
+  size.setAttribute("aria-label", "Brush size");
+  const label = document.createElement("label");
+  label.append("Brush ", size);
+  const button = (text, cls) => { const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.className = cls; return b; };
+  const erase = button("Eraser", "btn small");
+  erase.setAttribute("aria-pressed", "false");
+  const all = button("Clear", "btn small");
+  tools.append(label, erase, all);
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const cancel = button("Cancel", "btn");
+  const whole = button("Change the whole picture", "btn");
+  const use = button("Use this area", "btn primary");
+  actions.append(cancel, whole, use);
+  card.append(title, stage, tools, actions);
+  wrap.appendChild(card);
+  const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey, true); back?.focus?.(); renderPending(); };
+  const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
+  document.addEventListener("keydown", onKey, true);
+  let ctx = null;
+  img.onload = () => {
+    const long = Math.max(img.naturalWidth, img.naturalHeight) || 1;
+    // Shown as large as fits, in the picture's own shape (the layer to paint on covers it exactly).
+    const fit = Math.min(Math.min(560, window.innerWidth * 0.8) / img.naturalWidth, window.innerHeight * 0.55 / img.naturalHeight);
+    img.style.width = `${Math.round(img.naturalWidth * fit)}px`;
+    img.style.height = `${Math.round(img.naturalHeight * fit)}px`;
+    canvas.width = Math.max(8, Math.round(img.naturalWidth * 128 / long));
+    canvas.height = Math.max(8, Math.round(img.naturalHeight * 128 / long));
+    ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ff2d55";
+    const old = ui.painted?.of === pic.id ? ui.painted : null;
+    if (old && old.w === canvas.width && old.h === canvas.height) {
+      for (let i = 0; i < old.cells.length; i++) if (old.cells[i] === "1") ctx.fillRect(i % old.w, Math.floor(i / old.w), 1, 1);
+    }
+  };
+  img.src = pic.thumb;
+  let last = null;
+  const at = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height]; };
+  const dab = (x, y) => { ctx.beginPath(); ctx.arc(x, y, Number(size.value), 0, 2 * Math.PI); ctx.fill(); };
+  const stroke = (e) => {
+    if (!ctx) return;
+    ctx.globalCompositeOperation = erase.getAttribute("aria-pressed") === "true" ? "destination-out" : "source-over";
+    const [x, y] = at(e);
+    // (Dabs along the way, so a fast stroke leaves no gaps.)
+    const [fx, fy] = last || [x, y];
+    const steps = Math.max(1, Math.ceil(Math.hypot(x - fx, y - fy) / 2));
+    for (let k = 1; k <= steps; k++) dab(fx + (x - fx) * k / steps, fy + (y - fy) * k / steps);
+    last = [x, y];
+  };
+  canvas.onpointerdown = (e) => { e.preventDefault(); canvas.setPointerCapture(e.pointerId); last = null; stroke(e); };
+  canvas.onpointermove = (e) => { if (canvas.hasPointerCapture(e.pointerId)) stroke(e); };
+  canvas.onpointerup = canvas.onpointercancel = () => { last = null; };
+  erase.onclick = () => { const on = erase.getAttribute("aria-pressed") !== "true"; erase.setAttribute("aria-pressed", String(on)); erase.classList.toggle("on", on); };
+  all.onclick = () => ctx?.clearRect(0, 0, canvas.width, canvas.height);
+  cancel.onclick = close;
+  whole.onclick = () => { ui.painted = null; close(); };
+  use.onclick = () => {
+    if (!ctx) return close();
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let cells = "";
+    for (let i = 3; i < data.length; i += 4) cells += data[i] > 127 ? "1" : "0";
+    ui.painted = cells.includes("1") ? { of: pic.id, w: canvas.width, h: canvas.height, cells } : null;
+    close();
+  };
+  document.body.appendChild(wrap);
+  use.focus();
+}
+
+// "2, 5-7" for the pages [2, 5, 6, 7].
+function pagesLabel(pages) {
+  const parts = [];
+  for (let i = 0; i < pages.length; i++) {
+    let j = i;
+    while (j + 1 < pages.length && pages[j + 1] === pages[j] + 1) j++;
+    parts.push(j > i ? `${pages[i]}-${pages[j]}` : String(pages[i]));
+    i = j;
+  }
+  return parts.join(", ");
+}
+
+// For a scanned PDF (its pages are attached as images): a button showing which pages are
+// attached; clicking it lets the user type others ("11-20"), which replace them.
+function scanChooser(a) {
+  const mine = () => ui.pending.filter((p) => p.scan === a.scan);
+  const now = pagesLabel(mine().map((p) => p.scanPage).sort((x, y) => x - y));
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "att-pages";
+  b.textContent = `Pages ${now} of ${a.scanPages}`;
+  b.title = "Choose which pages of this scan to add as images";
+  b.onclick = () => {
+    const box = document.createElement("input");
+    box.type = "text";
+    box.className = "att-pages-input";
+    box.value = now;
+    box.placeholder = `1-${Math.min(10, a.scanPages)}`;
+    box.maxLength = 200;
+    box.setAttribute("aria-label", `Pages of ${a.name} to add as images, for example 11-20`);
+    let done = false;
+    const apply = async (save, byKey) => {
+      if (done) return;
+      done = true;
+      if (save && box.value.trim() !== now) {
+        box.disabled = true;
+        try {
+          const room = 10 - ui.pending.length + mine().length;
+          const saving = invoke("set_scan_pages", { scan: a.scan, pages: box.value.trim(), room });
+          ui.pagesSaving = saving.then(() => true, () => false);
+          const outcome = await saving;
+          const at = ui.pending.findIndex((p) => p.scan === a.scan);
+          ui.pending = ui.pending.filter((p) => p.scan !== a.scan);
+          ui.pending.splice(Math.max(0, at), 0, ...outcome.added);
+          clearHint();
+        } catch (e) {
+          hint(String(e), true);
+        }
+      }
+      renderPending();
+      if (byKey) $("#input").focus();
+    };
+    box.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); apply(true, true); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); apply(false, true); }
+    };
+    box.onblur = () => apply(true, false);
+    b.replaceWith(box);
+    box.focus();
+    box.select();
+  };
+  return b;
+}
+
+// For a document that holds pictures: adds them as images (as many as still fit in the message).
+function picturesButton(a) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "att-pages";
+  b.textContent = `＋ ${a.pictures} picture${a.pictures === 1 ? "" : "s"}`;
+  b.title = "Add the pictures inside this document as images (a model that can see images is needed to read them)";
+  b.onclick = async () => {
+    const room = 10 - ui.pending.length;
+    if (room <= 0) { hint("At most 10 attachments per message.", true); return; }
+    const inside = a.pictures;
+    b.disabled = true;
+    b.textContent = "Reading…";
+    try {
+      const adding = invoke("add_document_pictures", { id: a.id, room });
+      ui.pagesSaving = adding.then(() => true, () => false);
+      const outcome = await adding;
+      const p = ui.pending.find((p) => p.id === a.id);
+      if (p) p.pictures = 0; // added once
+      const at = ui.pending.findIndex((p) => p.id === a.id);
+      ui.pending.splice(at + 1, 0, ...outcome.added.slice(0, Math.max(0, 10 - ui.pending.length)));
+      if (outcome.added.length < inside) hint(`${outcome.added.length} of the ${inside} pictures in ${a.name} were added (very small ones and drawings are left out; at most 10 attachments per message).`);
+      else clearHint();
+    } catch (e) {
+      hint(String(e), true);
+    }
+    renderPending();
   };
   return b;
 }
@@ -1717,20 +1932,23 @@ async function loadChanges(id) {
 /// Text from files is only ever put in as text.
 function changeCard(c, actions) {
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const card = el("div", `change ${["proposed", "applied", "rejected", "undone"].includes(c.status) ? c.status : ""}`);
+  const card = el("div", `change ${["proposed", "applied", "rejected", "stopped", "undone"].includes(c.status) ? c.status : ""}`);
   const head = el("div", "change-head");
   const name = el("span", "change-path", c.path);
   name.title = c.path;
-  head.append(el("span", "change-kind", c.created ? "New file" : "Change"), name);
+  if (c.kind === "move") name.textContent = name.title = `${c.path} → ${c.to}`;
+  head.append(el("span", "change-kind", c.kind === "delete" ? "Delete" : c.kind === "move" ? "Move" : c.created ? "New file" : "Change"), name);
   const counts = el("span", "change-counts");
   counts.append(el("span", "plus", `+${c.added}`), el("span", "minus", `−${c.removed}`));
-  head.append(counts);
-  const state = { applied: "Applied", rejected: "Rejected", undone: "Undone" }[c.status];
+  if (c.kind !== "move") head.append(counts);
+  const state = { applied: "Applied", rejected: "Rejected", stopped: "Not applied (stopped)", undone: "Undone" }[c.status];
   if (state) head.append(el("span", "change-state", state));
   card.append(head);
   const det = el("details", "change-diff");
   det.open = c.status === "proposed" || (c.status === "applied" && c.lines.length <= 40);
   det.append(el("summary", "", `${c.lines.filter((l) => l.kind !== "~").length} lines`));
+  // A move changes no line; what the file holds is shown when its new name is one that tools run.
+  if (c.kind === "move") { det.hidden = !c.lines.length; det.querySelector("summary").textContent = "What this file holds"; }
   const pre = el("div", "diff");
   for (const l of c.lines) {
     if (l.kind === "~") { pre.append(el("div", "d-gap", l.text || "⋯")); continue; }
@@ -1757,18 +1975,20 @@ function changesEl(tools) {
     if (c.status === "applied") {
       actions = document.createElement("div");
       actions.className = "change-actions";
-      actions.append(button("Undo", c.created ? "Remove the file this change created" : "Put the file back as it was before this change", () => undoChanges([c.id])));
+      actions.append(button("Undo", c.kind === "delete" ? "Put the deleted file back" : c.kind === "move" ? "Move the file back to where it was" : c.created ? "Remove the file this change created" : "Put the file back as it was before this change", () => undoChanges([c.id])));
     }
     box.append(changeCard(c, actions));
   }
   const applied = list.filter((c) => c.status === "applied");
   if (applied.length) {
     const files = (n) => `${n} file${n === 1 ? "" : "s"}`;
-    const edited = new Set(applied.filter((c) => !c.created).map((c) => c.path)).size, created = applied.filter((c) => c.created).length;
+    const edited = new Set(applied.filter((c) => !c.created && !c.kind).map((c) => c.path)).size, created = applied.filter((c) => c.created).length;
+    const deleted = applied.filter((c) => c.kind === "delete").length, moved = applied.filter((c) => c.kind === "move").length;
     const sum = document.createElement("div");
     sum.className = "changes-sum";
     const text = document.createElement("span");
-    text.textContent = [edited ? `Changed ${files(edited)}` : "", created ? `${edited ? "created" : "Created"} ${files(created)}` : ""].filter(Boolean).join(", ");
+    const parts = [edited ? `changed ${files(edited)}` : "", created ? `created ${files(created)}` : "", deleted ? `deleted ${files(deleted)}` : "", moved ? `moved ${files(moved)}` : ""].filter(Boolean).join(", ");
+    text.textContent = parts.charAt(0).toUpperCase() + parts.slice(1);
     sum.append(text);
     // The latest first: a file changed twice goes back step by step.
     if (applied.length > 1) sum.append(button("Undo all", "Take back every change this answer made", () => undoChanges(applied.map((c) => c.id).reverse())));
@@ -1830,17 +2050,22 @@ function askChange(el, ev) {
   row.className = "ask-actions";
   const answer = (allow, always) => { box.remove(); if (always) { ui.autoChanges = true; renderCodingLine(); } invoke("answer_search", { id: ev.id, allow, always }).catch(() => {}); };
   const options = [["Apply", "btn small primary", true, false], ["Reject", "btn small", false, false]];
-  // A file of tool settings is always shown first, so "don't ask again" is not offered on it.
-  if (!ev.change.path.split("/").some((p) => p.startsWith("."))) options.splice(1, 0, ["Apply, and don't ask again in this chat", "btn small", true, true]);
+  // Tool settings, build files and scripts, deletions and moves are always shown first, so
+  // "don't ask again" is not offered on them.
+  if (!ev.alwaysAsk) options.splice(1, 0, ["Apply, and don't ask again in this chat", "btn small", true, true]);
+  setTimeout(() => row.querySelectorAll("button").forEach((b) => { b.disabled = false; }), 500);
   for (const [label, cls, allow, always] of options) {
     const b = document.createElement("button");
     b.type = "button"; b.className = cls; b.textContent = label;
+    b.disabled = true; // a second click meant for the card before this one must not land here
     b.onclick = () => answer(allow, always);
     row.appendChild(b);
   }
   const note = document.createElement("div");
   note.className = "muted small";
-  note.textContent = ev.change.created ? "The AI wants to create this file in your project folder. Nothing is written until you apply it." : "The AI wants to change this file in your project folder. Nothing is written until you apply it.";
+  note.textContent = ev.change.kind === "delete" ? "The AI wants to delete this file from your project folder. Nothing is deleted until you apply it, and it can be undone."
+    : ev.change.kind === "move" ? "The AI wants to move (or rename) this file in your project folder. Nothing is moved until you apply it."
+    : ev.change.created ? "The AI wants to create this file in your project folder. Nothing is written until you apply it." : "The AI wants to change this file in your project folder. Nothing is written until you apply it.";
   box.append(note, changeCard(ev.change, null), row);
   el.appendChild(box);
   box.scrollIntoView({ block: "nearest" });
@@ -2062,6 +2287,7 @@ $("#composer").onsubmit = async (e) => {
       if (ui.chatId !== ev.chatId) { ui.chatId = ev.chatId; loadChats(); }
     } else if (ev.kind === "token") live.content += ev.text;
     else if (ev.kind === "reasoning") live.reasoning += ev.text;
+    else if (ev.kind === "unsaid") live.content = live.content.slice(0, Math.max(0, live.content.length - ev.units));
     else if (ev.kind === "aside") {
       // Written before looking at the project: not part of the answer.
       live.reasoning += (live.reasoning ? "\n\n" : "") + live.content.trim();
@@ -2119,7 +2345,8 @@ $("#composer").onsubmit = async (e) => {
       renderMessages();
       input.value = text;
       autosize();
-      ui.pending = files;
+      // (in front of anything attached meanwhile)
+      ui.pending = [...files, ...ui.pending.filter((p) => !files.some((f) => f.id === p.id))];
       renderPending();
     } else if (ui.chatId) {
       // The message was saved and the failure is recorded in the chat: show the chat as it is saved.
@@ -2199,7 +2426,8 @@ $("#image-toggle").onclick = async () => {
   const s = ui.overview?.settings;
   if (!ui.imageMode && !imageReady()) return;
   ui.imageMode = !ui.imageMode;
-  if (!ui.imageMode && ui.editSource) { ui.editSource = null; renderPending(); }
+  if (!ui.imageMode) ui.editSource = null;
+  renderPending(); // the picture that will change shows its "Area" button only while this is on
   renderImageToggle();
   const chosen = ui.imageMode && ui.overview.imageModels.find((m) => m.model.id === s.imageModel);
   if (chosen && !comfortable(chosen.fit))
@@ -2210,22 +2438,26 @@ $("#image-toggle").onclick = async () => {
 };
 
 async function createImage(text) {
-  // Editing: one picture attached now, or one chosen with "Edit".
+  // Editing: the picture to change (attached now, or chosen with "Edit"), and up to two more
+  // attached pictures to take things from.
   const files = ui.pending;
-  if (files.length && (files.length > 1 || files[0].kind !== "image" || ui.editSource)) {
-    hint("To edit, attach one picture (or use ✏️ Edit on an image in the chat). Other attachments can't be used with 🎨 Image.", true);
+  const edit = ui.editSource;
+  if (files.some((f) => f.kind !== "image") || files.length + (edit ? 1 : 0) > 3) {
+    hint("With 🎨 Image, attach the picture to change and at most two more pictures to use (3 in all). Other files can't be used.", true);
     return;
   }
-  const source = files[0] || null;
-  const edit = ui.editSource;
+  const source = edit ? null : files[0] || null;
+  const more = edit ? files : files.slice(1);
+  const painted = ui.painted && ui.painted.of === (edit || source)?.id ? ui.painted : null;
   if ((source || edit) && !canEditNow()) return;
   input.value = "";
   autosize();
   ui.pending = [];
   ui.editSource = null;
+  ui.painted = null;
   renderPending();
   if (!ui.chat) ui.chat = { id: null, title: "", messages: [] };
-  const shown = source ? [source] : edit ? [{ id: edit.id, name: edit.name, kind: "image", thumb: edit.thumb }] : [];
+  const shown = [...(edit ? [{ id: edit.id, name: edit.name, kind: "image", thumb: edit.thumb }] : []), ...files];
   const sentMsg = { role: "user", content: text, attachments: shown };
   ui.chat.messages.push(sentMsg);
   renderMessages(true);
@@ -2268,7 +2500,8 @@ async function createImage(text) {
   try {
     const id = await invoke("create_image", {
       chatId: ui.chatId, prompt: text, shape: $("#image-shape").value,
-      source: source ? source.id : null, editImage: edit ? edit.id : null, onEvent: channel,
+      source: source ? source.id : null, editImage: edit ? edit.id : null, more: more.map((m) => m.id),
+      painted: painted ? { w: painted.w, h: painted.h, cells: painted.cells } : null, onEvent: channel,
     });
     ui.chatId = id;
     ui.chat = await invoke("get_chat", { id });
@@ -2286,8 +2519,9 @@ async function createImage(text) {
       autosize();
       // Give the picture back, so nothing is lost.
       // (in front of anything attached while the image was being prepared)
-      if (source) ui.pending = [source, ...ui.pending.filter((p) => p.id !== source.id)];
+      ui.pending = [...files, ...ui.pending.filter((p) => !files.some((f) => f.id === p.id))];
       ui.editSource = edit;
+      ui.painted = painted;
       renderPending();
     } else if (ui.chatId) {
       // The chat now holds Locruss's answer saying it couldn't make the image.
@@ -2494,9 +2728,11 @@ function askSearch(el, ev) {
   for (const [label, cls, allow, always] of [["Search", "btn small primary", true, false], ["Search, and don't ask again in this chat", "btn small", true, true], ["Don't search", "btn small", false, false]]) {
     const b = document.createElement("button");
     b.type = "button"; b.className = cls; b.textContent = label;
+    b.disabled = true; // a second click meant for the question before this one must not land here
     b.onclick = () => answer(allow, always);
     row.appendChild(b);
   }
+  setTimeout(() => row.querySelectorAll("button").forEach((b) => { b.disabled = false; }), 500);
   box.append(text, row);
   el.appendChild(box);
   box.scrollIntoView({ block: "nearest" });

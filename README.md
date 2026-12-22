@@ -71,8 +71,9 @@ Windows 10; the installer adds it only if it is missing.
     when Locruss is closed). It can also **propose a command** to run in that folder (the project's tests or build, `git status`):
     the chat shows the exact command and **nothing runs until you press Run**, every time. A command is one
     program with its arguments (no pipes, no chaining, no shell), it runs as you, and it is ended after five
-    minutes or with Stop. *Run* tells common tools to stay offline; *Run with internet access* is for a
-    command that needs it. The AI cannot delete files itself;
+    minutes (Settings → Preferences has longer limits) or with Stop. *Run* tells common tools to stay offline;
+    *Run with internet access* is for a command that needs it. The AI can also propose to **delete, move or
+    rename** a file: that is always shown first, even with automatic approval, and can be undone;
     files that usually hold passwords or keys (such as `.env`) are never read or written, web search is not used in such a chat (also after the folder is removed), and the chat shows every file it read and every search it made. A
     project folder needs a coding model. Check its answers against the code: local models make mistakes.
   - **🎨 Image**: your message becomes the description of a picture to create, or of a change to a picture (see
@@ -130,13 +131,16 @@ memory: image models and "MoE" text models (e.g. 30B-A3B) still run well that wa
 
 ### Attaching files and images
 
-Up to 10 files per message: text and code files, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument (.odt, .ods, .odp), and images (PNG, JPEG, GIF, WebP, BMP).
+Up to 10 files per message: text and code files, PDF, Word (.docx, .doc), Excel (.xlsx, .xls), PowerPoint (.pptx, .ppt), OpenDocument (.odt, .ods, .odp), and images (PNG, JPEG, GIF, WebP, BMP).
 - Images need a model that can read images (Setup → Models for each task → **Reading images**).
 - For a PDF with several pages, the button on the attached file ("All 12 pages") lets you choose which pages to
-  send, for example `1-5, 8`.
+  send, for example `1-5, 8`. A Word file has the same button when the file says where its pages end.
 - Documents are turned into text. A scanned PDF (pictures of pages, no text) is added as images instead, one per
-  page, up to 10 pages; reading them needs a model that can see images. Black-and-white fax-style scans (CCITT) are read too; a few rarer scan formats
-  (JBIG2, JPEG 2000) can't be converted: attach photos or screenshots of those pages.
+  page: its first 10 pages, and the button beside the first one ("Pages 1-10 of 34") chooses others, ten at a
+  time. Reading them needs a model that can see images.
+- A Word, Excel, PowerPoint or OpenDocument file that holds pictures shows a **＋ pictures** button: it adds them
+  as images (charts and very small pictures are left out). Old Office files (.doc, .xls, .ppt) are read as text
+  only, and not when they are protected with a password.
 - Locruss keeps only what it read, in the chat's own folder: images are resized and saved again (which removes
   hidden data such as a photo's location), documents are kept as text. Deleting the chat deletes them.
 - Files are **only read, never run**, by an isolated helper with no network and no access to your files (see
@@ -153,6 +157,9 @@ Up to 10 files per message: text and code files, PDF, Word (.docx), Excel (.xlsx
    Progress shows each step; **Stop** cancels. Click a created image to open it in your image viewer.
 4. **To edit a picture:** with **🎨 Image** on, attach the picture (or click **✏️ Edit** on a picture in the chat)
    and describe the change, e.g. "make it night" or "remove the car". The new picture keeps the original's shape.
+   **🖌 Area** on that picture lets you paint the part to change: the rest then stays exactly as it is. You can
+   attach up to two more pictures to take things from ("put the hat from the second picture on the dog"); the
+   one with the Area button is the one that changes.
    Editing needs a model that can edit, and works as soon as one is downloaded (to choose between several:
    Setup → Models for each task → **Editing images**). Z-Image Turbo and Stable Diffusion 1.5 can only create.
    Pictures you edit are processed on this PC like everything else.
@@ -183,19 +190,18 @@ Besides the built-in list, you can add almost any model published in **GGUF** fo
 The model then appears in your list ("Added by you") and works like the built-in ones: download progress and
 resume, fingerprint verification, memory and context safeguards. **Remove** takes it off the list and deletes it.
 
-Not supported yet: models that require logging in to Hugging Face (e.g. Meta's own Llama repositories; use a
+Models that require logging in to Hugging Face can't be added (e.g. Meta's own Llama repositories; use a
 GGUF copy by another publisher instead).
 
 Very large models that are published split into several files are shown as "In N parts". Locruss downloads the
-parts, checks each one and joins them into one file with a tool from the AI engine, so an engine must be installed
-first. The joining tool runs in the Windows sandbox (no network, no access to your files). While joining, about twice
-the model's size is needed in free disk space; importing a split model from your disk first copies its parts into
-Locruss's folder, so it needs about three times the size for a moment.
+parts, checks each one and joins them into one file itself (the parts' data is only copied). Each part is removed
+once it is in the joined file, so beside the model itself only room for one more part is needed. Importing a split
+model from your disk reads the parts where they are and leaves them alone.
 
 **A model file you already have:** Setup → Models → **Add a model file from this PC** → **Choose a file…** and pick
 the `.gguf` file. Locruss copies it into its own folder (your file is not changed, nothing goes online) and adds it
 to the list. For a model split into several files (`…-00001-of-00003.gguf`), keep all parts in one folder and
-choose any of them; joining needs an AI engine installed. The license of an imported file is not known to Locruss:
+choose any of them. The license of an imported file is not known to Locruss:
 check where you got it.
 Each model has its own license, shown when you look it up.
 
@@ -300,8 +306,8 @@ Things to be aware of with web search on:
   again (it shows an error instead), until you install that engine again. Setup → AI engines says which, once the engine has been started.
   It also requires a random access key that changes every time it starts and that only Locruss knows, so
   other programs on the PC, or a website open in your browser, cannot use it.
-- Downloads use HTTPS from the official sources (GitHub releases of llama.cpp and stable-diffusion.cpp, Hugging
-  Face), and every downloaded engine
+- Downloads use HTTPS from the official sources (GitHub releases of llama.cpp, stable-diffusion.cpp and whisper.cpp,
+  Hugging Face), and every downloaded engine
   and model file is checked against the SHA-256 fingerprint the source publishes; a file without a published
   fingerprint is not used at all. A damaged or altered file is deleted. A model file you import from this PC has
   no published fingerprint: Locruss records its own when importing, so **Verify** can detect later changes.
@@ -415,10 +421,11 @@ See [ROADMAP.md](ROADMAP.md) for what's next and [docs/HISTORY.md](docs/HISTORY.
 **Building on Linux** (first version, tried in Ubuntu 24.04 under WSL only): install Rust, Node.js and Tauri's
 [Linux packages](https://tauri.app/start/prerequisites/#linux) (on Ubuntu: `build-essential libwebkit2gtk-4.1-dev
 libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`), then `npm install` and `npm run dev`, or
-`npx tauri build` for a `.deb` in `src-tauri/target/release/bundle/deb/`. Linux has no sandbox yet: the engines
-run with your own rights after a question that says so; PDF, Office and image attachments, dictation, split
-models and self-update are Windows-only for now. [ROADMAP.md](ROADMAP.md) section 5 lists what works and what
-does not.
+`npx tauri build --bundles deb` for a `.deb` in `src-tauri/target/release/bundle/deb/` (the AppImage, which
+updates itself, is built and signed by the release workflow). On Linux the file reader and the engines run in
+a sandbox made with `bubblewrap`: install that package (without it only text files can be attached, and an
+engine runs with your own rights after a question that says so). Dictation is Windows-only for now.
+[ROADMAP.md](ROADMAP.md) section 4 lists what works and what does not.
 
 Requirements (Windows, only for building): [Rust](https://rustup.rs), Visual Studio 2022 Build Tools with the
 C++ workload (includes the Windows SDK), Node.js (only for the Tauri CLI).
@@ -464,7 +471,7 @@ ui/                    the interface (plain HTML/CSS/JS, no build step)
 src-tauri/
   src/
     lib.rs             app state, the commands the UI calls, updates
-    hardware.rs        CPU / RAM / GPU detection (DXGI)
+    hardware.rs        CPU / RAM / GPU detection (Windows: DXGI; Linux: sysfs, nvidia-smi)
     engine.rs          engine builds (llama.cpp, stable-diffusion.cpp), recommendation, install and update from
                        releases, re-check of installed files
     models.rs          model catalog (built-in + added by the user), fit rules, downloads
@@ -475,8 +482,12 @@ src-tauri/
     context.rs         context-size memory estimates and start-up memory safeguards
     server.rs          runs llama-server in the background; Stopped → Loading → Testing → Ready
     chats.rs           chat files, streaming answers, tool-use loop
+    project.rs         coding chats: the project folder and reading its files
+    changes.rs         coding chats: file changes the user approves, and undo
+    commands.rs        coding chats: commands the user approves, under limits
     attach.rs          attachments: reading files and images in the isolated helper
-    sandbox.rs         the Windows AppContainer sandbox the helper runs in
+    sandbox.rs         the Windows AppContainer sandbox the helper and the engines run in
+    linux.rs           Linux: the engines' sandbox (bubblewrap) and memory limits
     images.rs          image models, memory plan and running the image engine
     speech.rs          dictation: speech models, running whisper.cpp in the sandbox
     web.rs             web search providers and page reading
@@ -500,6 +511,6 @@ scripts/build.mjs      local installer build (signs for updates when the key is 
 Locruss is free software under the [MIT License](LICENSE): anyone may use, copy, modify and share it, including
 commercially, as long as the copyright notice is kept. It comes with no warranty.
 
-It builds on open-source projects listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): Tauri, llama.cpp
-and stable-diffusion.cpp (downloaded at runtime), marked and DOMPurify. AI models are downloaded from Hugging Face and each has its own
+It builds on open-source projects listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): Tauri, llama.cpp,
+stable-diffusion.cpp and whisper.cpp (downloaded at runtime), marked and DOMPurify. AI models are downloaded from Hugging Face and each has its own
 license, shown in the Setup tab (for example, Gemma models use Google's Gemma Terms of Use).

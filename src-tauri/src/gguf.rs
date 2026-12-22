@@ -134,7 +134,7 @@ impl<R: Read> Reader<R> {
                         }
                     }
                     9 => bail!("nested arrays in GGUF metadata are not supported"),
-                    _ => self.skip(n * Self::scalar_size(et).ok_or_else(|| anyhow::anyhow!("unknown GGUF type {et}"))?)?,
+                    _ => self.skip(n.checked_mul(Self::scalar_size(et).ok_or_else(|| anyhow::anyhow!("unknown GGUF type {et}"))?).ok_or_else(|| anyhow::anyhow!("an implausibly large list in the GGUF metadata"))?)?,
                 }
                 Ok(Val::Other)
             }
@@ -161,15 +161,198 @@ pub fn read(path: &Path) -> Result<ModelInfo> {
     }
 
     let mut meta: HashMap<String, Val> = HashMap::new();
+    let mut kept_text = 0usize;
     for _ in 0..kv_count {
         let key = r.string()?;
         let t = r.u32()?;
         let v = r.value(t, key.ends_with(".head_count_kv"))?;
+        // (A file made to fill the memory with long texts: only so much of them is kept.)
+        if let Val::S(text) = &v {
+            kept_text += text.len();
+            if kept_text > 64 << 20 {
+                continue;
+            }
+        }
         if !matches!(v, Val::Other) {
             meta.insert(key, v);
         }
     }
     parse(meta, file_bytes)
+}
+
+/// One part of a split model, as far as joining needs to know it.
+struct Shard {
+    path: std::path::PathBuf,
+    version: u32,
+    kv_count: u64,
+    /// Where its metadata is in the file, and where in it the 16-bit `split.count` value is.
+    kv: std::ops::Range<u64>,
+    split_count_at: Option<u64>,
+    split_no: Option<u64>,
+    alignment: u64,
+    /// Each tensor: its description without the offset (name, shape, type), and where its data
+    /// is, from the start of the file, and how long (with the padding after it).
+    tensors: Vec<(Vec<u8>, u64, u64)>,
+}
+
+fn pad(n: u64, alignment: u64) -> u64 {
+    n.div_ceil(alignment) * alignment
+}
+
+fn shard(path: &Path) -> Result<Shard> {
+    use std::io::Seek;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let file = File::open(path).with_context(|| format!("cannot open {name}"))?;
+    let file_bytes = file.metadata()?.len();
+    let mut r = Reader { r: BufReader::with_capacity(1 << 20, file) };
+    if &r.bytes::<4>()? != b"GGUF" {
+        bail!("{name} is not a GGUF model file");
+    }
+    let version = r.u32()?;
+    let (tensor_count, kv_count) = (r.u64()?, r.u64()?);
+    if version < 2 || kv_count > 100_000 || tensor_count > 1_000_000 {
+        bail!("{name} is not a model file Locruss can join");
+    }
+    let kv_start = r.r.stream_position()?;
+    let (mut split_count_at, mut split_no, mut alignment) = (None, None, 32u64);
+    for _ in 0..kv_count {
+        let key = r.string()?;
+        let t = r.u32()?;
+        if key == "split.count" {
+            if t != 2 {
+                bail!("{name} is not a part of a split model as llama.cpp writes them");
+            }
+            split_count_at = Some(r.r.stream_position()?);
+        }
+        let v = r.value(t, false)?;
+        match key.as_str() {
+            "split.no" => split_no = v.as_u64(),
+            "general.alignment" => alignment = v.as_u64().filter(|a| (1..=1 << 20).contains(a) && a.is_power_of_two()).ok_or_else(|| anyhow::anyhow!("{name} has an invalid alignment"))?,
+            _ => {}
+        }
+    }
+    let kv_end = r.r.stream_position()?;
+    // The tensors' descriptions: name, number of dimensions, dimensions, type, and then the offset.
+    let mut listed: Vec<(Vec<u8>, u64)> = Vec::new();
+    for _ in 0..tensor_count {
+        let name_len = r.u64()?;
+        if name_len > 512 {
+            bail!("{name} has an invalid tensor name");
+        }
+        let mut info = name_len.to_le_bytes().to_vec();
+        let mut text = vec![0u8; name_len as usize];
+        r.r.read_exact(&mut text)?;
+        info.extend_from_slice(&text);
+        let dims = r.u32()?;
+        if dims > 8 {
+            bail!("{name} has a tensor with too many dimensions");
+        }
+        info.extend_from_slice(&dims.to_le_bytes());
+        info.extend_from_slice(&vec![0u8; dims as usize * 8 + 4]);
+        let from = info.len() - (dims as usize * 8 + 4);
+        r.r.read_exact(&mut info[from..])?;
+        listed.push((info, r.u64()?));
+    }
+    let data_start = pad(r.r.stream_position()?, alignment);
+    // Each tensor's data runs up to the next one's (they are written one after the other, each
+    // padded to the alignment), and the last one's to the end of the file.
+    let data_bytes = file_bytes.checked_sub(data_start).ok_or_else(|| anyhow::anyhow!("{name} is truncated"))?;
+    let mut tensors = Vec::with_capacity(listed.len());
+    for (i, (info, offset)) in listed.iter().enumerate() {
+        let end = listed.get(i + 1).map_or(data_bytes, |next| next.1);
+        if offset % alignment != 0 || *offset >= end || end > data_bytes {
+            bail!("{name} keeps its tensors in an order Locruss can't join (or it is truncated)");
+        }
+        tensors.push((info.clone(), data_start + offset, end - offset));
+    }
+    Ok(Shard { path: path.to_path_buf(), version, kv_count, kv: kv_start..kv_end, split_count_at, split_no, alignment, tensors })
+}
+
+/// Joins the parts of a split model (`name-00001-of-0000N.gguf`, in order) into one file, the
+/// way llama.cpp's own tool does: the first part's metadata (with the count of parts set to 0),
+/// the descriptions of all tensors, then their data. The weights are only copied, never looked
+/// at. With `delete_parts`, each part is removed once it is in the joined file, so the disk
+/// never has to hold the model twice. `progress` is told the bytes written so far.
+pub fn merge(parts: &[std::path::PathBuf], out: &Path, delete_parts: bool, progress: &mut dyn FnMut(u64), cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    if parts.len() < 2 {
+        bail!("a split model has at least two parts");
+    }
+    let shards = parts.iter().map(|p| shard(p)).collect::<Result<Vec<_>>>()?;
+    let first = &shards[0];
+    for (i, s) in shards.iter().enumerate() {
+        if s.version != first.version || s.alignment != first.alignment || s.split_no != Some(i as u64) {
+            bail!("the parts do not belong together, or are not in order");
+        }
+    }
+    let Some(split_count_at) = first.split_count_at else { bail!("the first part does not say it is part of a split model") };
+    let alignment = first.alignment;
+    let total_tensors: u64 = shards.iter().map(|s| s.tensors.len() as u64).sum();
+    if first.kv.end - first.kv.start > 1 << 30 {
+        bail!("the model's metadata is implausibly large");
+    }
+    let mut to = std::io::BufWriter::with_capacity(4 << 20, File::create(out).context("cannot write to the models folder")?);
+    let written = std::cell::Cell::new(0u64);
+    let put = |to: &mut std::io::BufWriter<File>, bytes: &[u8]| -> Result<()> {
+        to.write_all(bytes).context("cannot write to the models folder (is the disk full?)")?;
+        written.set(written.get() + bytes.len() as u64);
+        Ok(())
+    };
+    // The header, and the first part's metadata with `split.count` set to 0.
+    put(&mut to, b"GGUF")?;
+    put(&mut to, &first.version.to_le_bytes())?;
+    put(&mut to, &total_tensors.to_le_bytes())?;
+    put(&mut to, &first.kv_count.to_le_bytes())?;
+    {
+        let mut from = File::open(&first.path)?;
+        from.seek(SeekFrom::Start(first.kv.start))?;
+        let mut meta = vec![0u8; (first.kv.end - first.kv.start) as usize];
+        from.read_exact(&mut meta)?;
+        let at = (split_count_at - first.kv.start) as usize;
+        meta.get_mut(at..at + 2).ok_or_else(|| anyhow::anyhow!("the first part's metadata is damaged"))?.copy_from_slice(&[0, 0]);
+        put(&mut to, &meta)?;
+    }
+    // Every tensor's description, with its new place.
+    let mut offset = 0u64;
+    for (info, _, len) in shards.iter().flat_map(|s| &s.tensors) {
+        put(&mut to, info)?;
+        put(&mut to, &offset.to_le_bytes())?;
+        offset = offset.checked_add(pad(*len, alignment)).ok_or_else(|| anyhow::anyhow!("the model is implausibly large"))?;
+    }
+    let zeros = vec![0u8; alignment as usize];
+    let gap = (pad(written.get(), alignment) - written.get()) as usize;
+    put(&mut to, &zeros[..gap])?;
+    // The data, part by part.
+    let mut buf = vec![0u8; 4 << 20];
+    for s in &shards {
+        let mut from = File::open(&s.path).with_context(|| format!("cannot read {}", s.path.display()))?;
+        for (_, at, len) in &s.tensors {
+            from.seek(SeekFrom::Start(*at))?;
+            let mut left = *len;
+            while left > 0 {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(crate::download::Cancelled.into());
+                }
+                let n = left.min(buf.len() as u64) as usize;
+                from.read_exact(&mut buf[..n]).context("a part is shorter than it says")?;
+                put(&mut to, &buf[..n])?;
+                left -= n as u64;
+                progress(written.get());
+            }
+            let gap = (pad(*len, alignment) - len) as usize;
+            put(&mut to, &zeros[..gap])?;
+        }
+        drop(from);
+        if delete_parts {
+            // What was copied is on the disk before its source goes.
+            to.flush().context("cannot write to the models folder (is the disk full?)")?;
+            to.get_ref().sync_data()?;
+            let _ = std::fs::remove_file(&s.path);
+        }
+    }
+    to.flush().context("cannot write to the models folder (is the disk full?)")?;
+    to.get_ref().sync_all()?;
+    Ok(())
 }
 
 fn parse(meta: HashMap<String, Val>, file_bytes: u64) -> Result<ModelInfo> {
@@ -219,6 +402,74 @@ mod tests {
         s(out, k);
         out.extend(4u32.to_le_bytes());
         out.extend(v.to_le_bytes());
+    }
+
+    /// A part of a split model: `tensors` as (name, data), each padded to 32 bytes.
+    fn part(no: u16, count: u16, tensors: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend((tensors.len() as u64).to_le_bytes());
+        b.extend(3u64.to_le_bytes());
+        kv_u32(&mut b, "llama.block_count", 2);
+        for (k, v) in [("split.no", no), ("split.count", count)] {
+            s(&mut b, k);
+            b.extend(2u32.to_le_bytes());
+            b.extend(v.to_le_bytes());
+        }
+        let mut at = 0u64;
+        for (name, data) in tensors {
+            s(&mut b, name);
+            b.extend(1u32.to_le_bytes());
+            b.extend((data.len() as u64).to_le_bytes());
+            b.extend(24u32.to_le_bytes()); // one byte an element
+            b.extend(at.to_le_bytes());
+            at += pad(data.len() as u64, 32);
+        }
+        b.resize(pad(b.len() as u64, 32) as usize, 0);
+        for (_, data) in tensors {
+            b.extend(*data);
+            b.resize(pad(b.len() as u64, 32) as usize, 0);
+        }
+        b
+    }
+
+    #[test]
+    fn the_parts_of_a_split_model_are_joined() {
+        let dir = std::env::temp_dir().join(format!("locruss-merge-test-{}", crate::attach::new_id().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b): (Vec<u8>, Vec<u8>) = ((1..=40).collect(), (100..=131).collect());
+        let parts = [dir.join("m-00001-of-00002.gguf"), dir.join("m-00002-of-00002.gguf")];
+        std::fs::write(&parts[0], part(0, 2, &[("tok", &a), ("w1", b"abc")])).unwrap();
+        std::fs::write(&parts[1], part(1, 2, &[("w2", &b)])).unwrap();
+        let out = dir.join("joined.gguf");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut seen = 0;
+        merge(&parts, &out, false, &mut |n| seen = n, &stop).unwrap();
+        // What one file holding all three tensors looks like, with the count of parts at 0.
+        assert_eq!(std::fs::read(&out).unwrap(), part(0, 0, &[("tok", &a), ("w1", b"abc"), ("w2", &b)]));
+        assert!(seen > 0 && parts[0].exists());
+        // Parts in the wrong order, one part alone, and a part cut short are refused.
+        assert!(merge(&[parts[1].clone(), parts[0].clone()], &out, false, &mut |_| {}, &stop).is_err());
+        assert!(merge(&parts[..1], &out, false, &mut |_| {}, &stop).is_err());
+        let whole = std::fs::read(&parts[1]).unwrap();
+        std::fs::write(&parts[1], &whole[..whole.len() - 40]).unwrap();
+        assert!(merge(&parts, &out, false, &mut |_| {}, &stop).is_err());
+        std::fs::write(&parts[1], &whole).unwrap();
+        // With `delete_parts`, the parts are gone once they are in the joined file.
+        merge(&parts, &out, true, &mut |_| {}, &stop).unwrap();
+        assert!(!parts[0].exists() && !parts[1].exists() && std::fs::metadata(&out).unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Developer check against llama.cpp's own tool: joins the parts named in LOCRUSS_MERGE_PARTS
+    /// (separated by `;`) into LOCRUSS_MERGE_OUT, to be compared with what the tool wrote.
+    #[test]
+    #[ignore]
+    fn trial_merge_real_parts() {
+        let parts: Vec<std::path::PathBuf> = std::env::var("LOCRUSS_MERGE_PARTS").unwrap().split(';').map(Into::into).collect();
+        let out = std::path::PathBuf::from(std::env::var("LOCRUSS_MERGE_OUT").unwrap());
+        merge(&parts, &out, false, &mut |_| {}, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        println!("TRIAL joined {} parts into {} bytes", parts.len(), std::fs::metadata(&out).unwrap().len());
     }
 
     #[test]

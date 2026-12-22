@@ -410,6 +410,35 @@ pub fn size_for(long: u32, shape: &str) -> (u32, u32) {
     }
 }
 
+/// At most this many pictures in one edit: the one to change and others to take things from.
+pub const MAX_PICTURES: usize = 3;
+
+/// The part of a picture the user painted to be changed: a grid of cells over the picture,
+/// row by row, '1' where painted. (A grid and not an image file: nothing has to be decoded.)
+#[derive(Deserialize, Clone, Debug)]
+pub struct Painted {
+    pub w: u32,
+    pub h: u32,
+    pub cells: String,
+}
+
+impl Painted {
+    /// Writes the mask the engine reads: an image of the given size, white where painted, with
+    /// soft edges. Refused when nothing is painted or the grid is not what the window makes.
+    pub fn write_mask(&self, (width, height): (u32, u32), to: &Path) -> Result<()> {
+        let fits = (8..=256).contains(&self.w) && (8..=256).contains(&self.h) && self.cells.len() == (self.w * self.h) as usize;
+        if !fits || !self.cells.bytes().all(|c| c == b'0' || c == b'1') {
+            bail!("the painted area could not be read");
+        }
+        if !self.cells.contains('1') {
+            bail!("no part of the picture is painted");
+        }
+        let grid = image::GrayImage::from_fn(self.w, self.h, |x, y| image::Luma([if self.cells.as_bytes()[(y * self.w + x) as usize] == b'1' { 255 } else { 0 }]));
+        image::imageops::resize(&grid, width, height, image::imageops::FilterType::Triangle).save_with_format(to, image::ImageFormat::Png)?;
+        Ok(())
+    }
+}
+
 /// Progress of the image being made.
 pub enum Progress {
     Loading,
@@ -421,7 +450,7 @@ pub enum Progress {
 /// (`--mode dgl --script … --autodl on`, `--rpc-servers`), but only when started with those options:
 /// Locruss passes this fixed list and nothing else (see the test `only_known_options_reach_the_engine`).
 /// The description is in a file, so its words can never become options.
-fn engine_args(paths: &Paths, m: &ImageModel, plan: &Plan, work: &Path, reference: Option<&Path>) -> Result<Vec<std::ffi::OsString>> {
+fn engine_args(paths: &Paths, m: &ImageModel, plan: &Plan, work: &Path, references: &[PathBuf], mask: Option<&Path>) -> Result<Vec<std::ffi::OsString>> {
     let mut args: Vec<std::ffi::OsString> = Vec::new();
     let mut add = |flag: &str, value: &std::ffi::OsStr| {
         args.push(flag.into());
@@ -448,8 +477,16 @@ fn engine_args(paths: &Paths, m: &ImageModel, plan: &Plan, work: &Path, referenc
     // words of the description).
     add("--lora-model-dir", work.join("empty").as_os_str());
     add("--embd-dir", work.join("empty").as_os_str());
-    if let Some(r) = reference {
+    // For an edit: the picture to change first, then any other pictures to take things from.
+    for r in references {
         add("--ref-image", r.as_os_str());
+    }
+    // Only the painted part changes: the engine starts from the picture itself and keeps the rest
+    // of it as it is (white in the mask = change).
+    if let (Some(mask), Some(first)) = (mask, references.first()) {
+        add("--init-img", first.as_os_str());
+        add("--mask", mask.as_os_str());
+        add("--strength", "1".as_ref());
     }
     if let Some(s) = &m.sampler {
         add("--sampling-method", s.as_ref());
@@ -469,8 +506,10 @@ pub async fn generate(
     prompt: &str,
     plan: &Plan,
     work: &Path,
-    // For an edit: the picture to change (a copy in `work`).
-    reference: Option<&Path>,
+    // For an edit: the picture to change, then other pictures to use (copies in `work`).
+    references: &[PathBuf],
+    // For an edit of one part: white where the picture may change (a file in `work`).
+    mask: Option<&Path>,
     on_progress: impl Fn(Progress),
     // Asked when the engine can't run in the sandbox: may it run without one?
     without_sandbox: impl Fn(&str) -> bool,
@@ -480,16 +519,16 @@ pub async fn generate(
     std::fs::write(work.join("prompt.txt"), without_engine_tags(prompt))?;
     let out = work.join("image.png");
 
-    let args = engine_args(paths, m, plan, work, reference)?;
+    let args = engine_args(paths, m, plan, work, references, mask)?;
     let log_path = paths.logs().join(if crate::paths::is_preview() { "image-engine-preview.log" } else { "image-engine.log" });
     let mut log = std::fs::File::create(&log_path).context("cannot create the image engine log")?;
-    // Inside a Windows sandbox with no network whenever the engine works the same in there.
-    #[cfg(windows)]
+    // Inside a sandbox with no network whenever the engine works the same in there.
+    #[cfg(any(windows, target_os = "linux"))]
     let boxed = sandbox_works(paths, engine, work).await;
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let boxed: std::result::Result<(), String> = Err(crate::NO_SANDBOX_HERE.into());
     if let (Err(why), true) = (&boxed, crate::engine::sandbox_proven(paths, &engine.id)) {
-        bail!("The image engine could not be started in the Windows sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the image engine in Setup and install it again.");
+        bail!("The image engine could not be started in the sandbox this time ({why}), and Locruss does not run it without one after it has worked in it. Try again; if it keeps happening, remove the image engine in Setup and install it again.");
     }
     if let Err(why) = &boxed {
         // Never without the sandbox unless the user was told what that means and agreed.
@@ -527,9 +566,48 @@ pub async fn generate(
         let (o, e) = (r.stdout.take().context("no output from the image engine")?, r.stderr.take().context("no output from the image engine")?);
         break 'started Engine { stdout: Box::pin(tokio::fs::File::from_std(o)), stderr: Box::pin(tokio::fs::File::from_std(e)), process: Process::Boxed(r) };
         }
-        let mut cmd = tokio::process::Command::new(engine.server_exe());
-        crate::server::keep_engine_private(&mut cmd);
-        cmd.args(&args);
+        // On Linux: in the sandbox when it works here, and under a memory limit where the system
+        // applies one for ordinary users (the check before each image is the main protection).
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            // (Found out once, with a short test run: not on a thread the app needs.)
+            let mut line = tokio::task::block_in_place(|| crate::linux::memory_cap(plan.memory_limit)).unwrap_or_default();
+            let capped = !line.is_empty();
+            if boxed.is_ok() {
+                let model_dir = dir(paths, &m.id);
+                line.extend(crate::linux::engine_sandbox(&engine.server_exe(), &args, &engine.bin_dir, &[&engine_dir(paths, engine), &model_dir], work).map_err(|e| anyhow!("cannot start the image engine: {e}"))?);
+            } else {
+                line.push(engine.server_exe().into());
+                line.extend(args.iter().cloned());
+            }
+            {
+                use std::io::Write;
+                let _ = writeln!(log, "[Locruss] memory limit by the system: {}", if capped { "on" } else { "off (the system applies none for ordinary users here)" });
+            }
+            let mut cmd = tokio::process::Command::new(&line[0]);
+            cmd.args(&line[1..]);
+            if boxed.is_ok() {
+                cmd.env_clear().envs(crate::linux::sandbox_env());
+            } else {
+                crate::server::keep_engine_private(&mut cmd);
+            }
+            // (What sets the memory limit finds the system's group manager through these two.)
+            if capped {
+                for name in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+                    if let Some(value) = std::env::var_os(name) {
+                        cmd.env(name, value);
+                    }
+                }
+            }
+            cmd
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut cmd = {
+            let mut cmd = tokio::process::Command::new(engine.server_exe());
+            crate::server::keep_engine_private(&mut cmd);
+            cmd.args(&args);
+            cmd
+        };
         cmd.current_dir(&engine.bin_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -537,8 +615,13 @@ pub async fn generate(
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // no console window
-        // (On Linux the system ends it when Locruss ends; its memory is not capped there yet.)
+        // (On Linux the system ends it when Locruss ends.)
         let mut child = crate::server::spawn_engine(cmd).context("cannot start the image engine")?;
+        // From here on a model file is read inside the sandbox: this engine is never run outside it again.
+        #[cfg(target_os = "linux")]
+        if boxed.is_ok() {
+            crate::engine::note_sandbox_proven(paths, &engine.id);
+        }
         // Its own Windows job: caps its memory, and ends it whenever this job handle closes (Stop, an
         // error, or Locruss closing or crashing). Without the cap it is not run at all.
         #[cfg(windows)]
@@ -730,6 +813,27 @@ pub(crate) async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path
     if found.is_ok() {
         if let Ok(mut k) = KNOWN.lock() {
             k.push((key, Ok(())));
+        }
+    }
+    found
+}
+
+/// Whether an engine (image or chat) can be run inside the Linux sandbox on this PC: the sandbox
+/// can be made, the engine starts there and sees exactly the graphics devices it sees outside.
+/// Found out once for each installed engine while Locruss is open; the reason when it can't.
+#[cfg(target_os = "linux")]
+pub(crate) async fn sandbox_works(paths: &Paths, engine: &Installed, work: &Path) -> std::result::Result<(), String> {
+    static KNOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{}|{}", engine_dir(paths, engine).display(), engine.installed_at);
+    if KNOWN.lock().is_ok_and(|k| k.contains(&key)) {
+        return Ok(());
+    }
+    let (exe, bin, dir, work) = (engine.server_exe(), engine.bin_dir.clone(), engine_dir(paths, engine), work.to_path_buf());
+    let found = tokio::task::spawn_blocking(move || crate::linux::engine_sandbox_works(&exe, &bin, &dir, &work)).await.map_err(|e| e.to_string()).and_then(|r| r);
+    // Only a success is remembered: a failure may be passing, so the next start tries again.
+    if found.is_ok() {
+        if let Ok(mut k) = KNOWN.lock() {
+            k.push(key);
         }
     }
     found
@@ -1041,16 +1145,18 @@ mod tests {
     fn only_known_options_reach_the_engine() {
         // Privacy: the engine can go online only with options Locruss never passes. Every option must
         // be on this list, and every value must be Locruss's own (a path in its folders, or a number).
-        const ALLOWED: [&str; 15] = [
+        const ALLOWED: [&str; 18] = [
             "--model", "--diffusion-model", "--vae", "--llm", "--prompt-file", "--output", "--steps", "--cfg-scale",
             "--width", "--height", "--seed", "--lora-model-dir", "--embd-dir", "--ref-image", "--sampling-method",
+            "--init-img", "--mask", "--strength",
         ];
         let paths = Paths::new(std::path::PathBuf::from(r"C:\data"));
         let work = paths.folder("images").join("work-1");
         for m in catalog() {
-            for (offload, reference) in [(false, None), (true, Some(work.join("source.png")))] {
+            let (one, two) = (vec![work.join("source.png")], vec![work.join("source.png"), work.join("source-2.png")]);
+            for (offload, references, mask) in [(false, vec![], None), (true, one.clone(), None), (false, two, None), (false, one, Some(work.join("mask.png")))] {
                 let plan = Plan { size: (1024, 768), side: 1024, offload, memory_limit: 1, note: None };
-                let args: Vec<String> = engine_args(&paths, &m, &plan, &work, reference.as_deref())
+                let args: Vec<String> = engine_args(&paths, &m, &plan, &work, &references, mask.as_deref())
                     .unwrap()
                     .into_iter()
                     .map(|a| a.to_string_lossy().into_owned())
@@ -1070,9 +1176,28 @@ mod tests {
                 for never in ["--script", "--mode", "-M", "--autodl", "--rpc-servers", "--allow-download-host", "--allow-download-dir"] {
                     assert!(!args.iter().any(|a| a == never), "{}: {never} must never be passed", m.id);
                 }
-                assert_eq!(args.iter().any(|a| a == "--ref-image"), reference.is_some());
+                assert_eq!(args.iter().filter(|a| *a == "--ref-image").count(), references.len());
+                // A mask always comes with the picture it is for.
+                assert_eq!(args.iter().any(|a| a == "--mask"), mask.is_some());
+                assert_eq!(args.iter().any(|a| a == "--init-img"), mask.is_some());
             }
         }
+    }
+
+    #[test]
+    fn a_painted_area_becomes_a_mask() {
+        let dir = std::env::temp_dir().join(format!("locruss-mask-test-{}", crate::attach::new_id().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The right half of an 8 by 8 grid.
+        let painted = Painted { w: 8, h: 8, cells: "00001111".repeat(8) };
+        painted.write_mask((640, 384), &dir.join("mask.png")).unwrap();
+        let mask = image::open(dir.join("mask.png")).unwrap().to_luma8();
+        assert_eq!((mask.width(), mask.height()), (640, 384));
+        assert_eq!((mask.get_pixel(40, 200).0[0], mask.get_pixel(600, 200).0[0]), (0, 255));
+        for bad in [Painted { w: 8, h: 8, cells: "0".repeat(64) }, Painted { w: 8, h: 8, cells: "1".repeat(63) }, Painted { w: 8, h: 8, cells: "2".repeat(64) }, Painted { w: 4000, h: 4000, cells: String::new() }] {
+            assert!(bad.write_mask((64, 64), &dir.join("no.png")).is_err());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

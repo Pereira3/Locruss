@@ -15,7 +15,173 @@ because it records the design and security decisions behind each feature. Newest
 
 ## Not yet released (from 2026-12-16)
 
+### Linux: the engines' sandbox, memory limits and self-update; small fixes (2026-12-22)
+- **Both engines run in a sandbox on Linux** (`linux.rs`, made with bubblewrap, like the file reader's): no
+  network, no sight of other programs, the system's program files read-only, the engine's own folder and the
+  model read-only, one folder to write in, the graphics card's devices passed in, a reduced environment. The
+  chat engine listens on a socket file in that folder and Locruss passes connections on from a port of its
+  own, exactly as on Windows (the same code). Before the first start Locruss checks that the engine starts in
+  the sandbox and sees the same graphics devices as outside; if not, the user is asked before it runs without
+  one, and an engine that has run in the sandbox is never run outside it again.
+- **Memory limits on Linux** for approved commands and for the image engine: `systemd-run --user --scope`
+  puts the program and everything it starts in a group with a ceiling. Locruss finds out once whether the
+  system applies such a ceiling for ordinary users (it reads back the ceiling a test program got); where it
+  does not, they run without one. A command the system ends this way says so.
+- **The Linux AppImage updates itself**, from Settings, like the Windows app. The release workflow has a Linux
+  job after the Windows one; both add their files and their entry in `latest.json` to the same draft. A copy
+  installed from the .deb says it is updated by installing the new package.
+- **Coding chats:** a rename that only changes capital letters (`readme.md` to `README.md`) now works on
+  Windows, where both names are the same file; it is undone the same way.
+- **Old Word files (.doc):** headers, footers, comments, endnotes and text boxes are read with the main text.
+- **Documents:** the roadmap lists only what is still to do and real limits; ideas that were decided against,
+  and things since fixed, are no longer in it (they stay in this history).
+- **Tried in Ubuntu under WSL, as an ordinary user:**
+  - the chat engine in the Linux app: Setup says it is blocked from the network; the engine's own network
+    list holds only the loopback device, its environment five names, no file of the user's in sight; a chat
+    answer came back; after Stop nothing was left running and its socket folder was gone;
+  - a command under a 300 MB limit: small ones run, one that takes 600 MB is ended with the message;
+  - the image engine: started inside the sandbox (no image was made there: no image model in that system);
+  - self-update end to end, with a throwaway key and an update server on the same PC: the installed 0.2.0
+    found 9.9.9, refused a copy with one byte changed (and stayed as it was), installed the real one,
+    restarted, and then reported 9.9.9 with nothing newer.
+- **Reviewed** by four independent reviewers (the Linux sandbox and limits; the coding and attachment
+  fixes; the update set-up; the documents against the code): no high finding, 4 medium, 13 low. Fixed:
+  - Breaking the control words of chat models no longer touches ordinary code: only whole marks, written
+    exactly as models know them, are broken (`x |> f()`, `Vec<S>` and `a <| b` are left alone), more marks
+    are known, and a change whose old text the model copied with a broken mark is still found. File names in
+    what the model is told are treated the same way.
+  - Both release jobs write the same "what is new" text into `latest.json` (the second one used to blank
+    it), and that text carries the sentence for people still on Lychnos, which is where their app reads it.
+  - Only a copy built as an AppImage and started from one updates itself.
+  - Where the system forbids ordinary programs to make a sandbox (Ubuntu 24.04 and later by default), the
+    message names the setting. The file reader started from an AppImage is given the libraries Locruss came
+    with. The engine in the sandbox does not get the two session variables the memory limit needs.
+  - Locruss only connects to the engine's socket itself, never to a link put in its place; the socket folder
+    of an engine that ended by itself is removed; text tool calls are read in project chats only; a hostile
+    .doc with very many fields no longer costs quadratic time.
+  - Left as they are: a program a command starts that leaves the command's group on purpose is not ended
+    with it; the sandbox's temporary folder has no size limit of its own.
+- **The whole code reviewed** by six independent reviewers, one area each (the chat loop and web search;
+  coding chats; the file reader and its sandbox; the engines; models, downloads and the data folder; the
+  window's commands and interface): no high finding, 4 medium, 37 low. Fixed:
+  - A site's own words could reach the model outside the fence, in an error text (the kind of content a page
+    says it is, or the address a redirect ended at). Both are now left out, and error texts have the control
+    words of chat models broken like everything else.
+  - **Stop works at once**, also while the engine is still reading a long prompt and has written nothing
+    (before, it waited for the first word). Tried in the app: about a quarter of a second in both cases.
+  - On Linux a data folder of the user's choice was refused (the window joined the path the Windows way).
+  - A git command says so on its card when the project's own Git settings or hooks name programs.
+  - Coding chats, smaller ones: the search path of what a command starts leaves out the project's folders on
+    Windows too; passphrases and webhook addresses are kept out of a command's environment; a private key
+    is refused wherever it stands in a file; a file named like a build folder is searched.
+  - The file reader on Windows gets a reduced environment (as the engines do), and a picture it leaves is
+    checked to be a PNG of a plausible size before it is kept.
+  - Questions in the chat (apply a change, search the web) take no click for their first half second, so a
+    double click can't answer the next one; a chat can't be renamed while its answer is written; an update
+    is not installed while something else is running; a file attached while a model loaded is kept if the
+    send fails.
+  - Model files: a file made to fill the memory with long texts no longer can; the parts of a split model
+    must each say which part they are; a damaged settings file is kept as a copy before defaults replace it;
+    "Delete everything" removes a linked folder's link on Linux; free space is read from the right disk.
+  - The engine's port gives a connection fifteen seconds in all to send its request.
+  - Left as they are (low): a short gap between a change's last check and its write; on Linux a graphics
+    card whose memory the system does not report counts as none; on macOS nothing would end an engine if
+    Locruss crashed (no macOS version exists yet); several defence-in-depth suggestions for the Windows job.
+- **Not tried:** the file reader started from an AppImage on a system without WebKitGTK of its own;
+  a Linux PC of its own with a graphics card (the sandbox passes the card's devices in, and
+  falls back to asking if the engine does not see them); the workflow's Linux job (it runs at the next
+  release: the release guide says what to check in the draft before publishing).
+
+### The open list, worked through (2026-12-22)
+Everything the roadmap listed as open was taken in one pass. What could be built and tried on the development
+PC was; what could not is said in the roadmap with the reason.
+- **Coding chats**
+  - **Tool requests written as text.** Small coding models (tried: Qwen2.5-Coder 7B) often write a tool request
+    as text (`{"name": …, "arguments": …}` in a code block or between `<tool_call>` marks) instead of making it.
+    Locruss now reads those as requests when the block holds nothing but requests for tools offered in that
+    step. They run like any other: the same checks and the same questions to the user. JSON loose in a sentence
+    is never read as a request.
+  - **Deleting, moving and renaming files**, each as a card the user approves, always shown first whatever the
+    approval setting, and undone from the copy Locruss keeps. Folders made for a new file are removed again
+    when the creation is undone (only the ones made, and only while empty).
+  - **Automatic approval asks more often:** besides names starting with a dot, the files that tools run
+    (`package.json`, `Makefile`, `build.rs`, `Cargo.toml`, scripts, build-tool project files) are shown first.
+  - **Encodings:** files in UTF-16 (with its mark) and Windows-1252 are changed and written back in the same
+    encoding, mark and line ends included.
+  - **Commands:** the time limit is a setting (5, 15, 30 or 60 minutes).
+  - **Room for files:** when the context is nearly full, what the answer read first is taken out of view (the
+    model is told and can read it again) instead of the answer stopping there.
+  - Smaller things: a change ended with Stop is labelled "Not applied (stopped)", not "rejected"; a reply with
+    no answer is saved in one step; a stopped answer shows an estimate of the context it used.
+- **Models:** the parts of a split model are joined by Locruss itself (`gguf.rs`), part by part, so joining no
+  longer needs an engine's tool, a sandbox, or twice the model's size in free space (the largest part plus
+  1 GB). The result was compared with llama.cpp's own tool on a 2.5 GB model split in five: identical, byte
+  for byte. This also makes split models work on Linux.
+- **Attachments** (all read in the sandboxed helper, as before)
+  - **Old Office files:** .doc (Locruss's own reader: main text and footnotes, fields as their results, page
+    breaks), .xls (the `calamine` library) and .ppt (own reader: the present version of each slide, in order).
+    Tried with files written by LibreOffice.
+  - **Scanned PDFs are drawn**, with `hayro` (a PDF renderer written in Rust, built without its embedded
+    fonts), instead of taking each page's stored picture out. Tried with scans stored as JPEG, JPEG 2000,
+    JBIG2, two-dimensional Group 3 fax and strips: all come out right. The older way stays as the fallback.
+    Each attempt is its own helper run, because a failure inside the helper ends it.
+  - **Choosing a scan's pages:** the first ten are attached; a button on the first one takes other pages
+    ("11-20"), ten at a time. The file is read again from where the user picked it.
+  - **Pictures inside documents** (.docx, .xlsx, .pptx, OpenDocument): counted when the file is attached, added
+    as images with a button. Small ones (under 120 pixels) are left out.
+  - **Word pages:** a .docx or .doc that says where its pages end can be sent page by page, like a PDF.
+- **Images**
+  - **Painting the area to change.** The painter keeps what was painted as a grid of cells; the backend makes
+    the mask from the grid, so no picture from the window is ever decoded. The engine starts from the picture
+    itself and keeps everything outside the mask (`--init-img`, `--mask`, with the picture as reference too).
+    Tried in the app with FLUX.2 [klein] 4B: "replace the banana with a green pear" changed the painted half
+    and left the apple beside it untouched.
+  - **Up to three pictures in one edit** (the one to change, and two to take things from). Tried: a sheet of
+    paper from a second picture was put beside the apple of the first.
+- **Web search:** later messages are told which pages an earlier answer read (title and address, at most six)
+  and may open them again; their text is still not sent again.
+- **Installer:** after an update it tells Windows to reload its icons.
+- **Security: control words in outside text.** While re-checking the engine's options for its newer version,
+  a test showed that a web page holding a model's own turn marks (`<|im_end|>`, `<|im_start|>system`, an
+  instruction) was obeyed: the engine reads those words as real marks wherever they stand. `untrusted::fence`
+  now breaks them (a space after the first character) in everything fenced: web pages, search results,
+  attached files, project files, file names and command output. Known forms: `<|…|>`, `<｜…｜>`,
+  `<start_of_turn>`, `[INST]`, `<<SYS>>`, `<s>`. A project file that really holds such words is shown to the
+  model with the space, so a change to exactly those lines will not be found.
+- **Linux: a sandbox for the file reader.** With bubblewrap: no network, no other programs in sight, `/usr`
+  read-only, the helper's own program file, one work folder, an empty environment, a memory limit, ended with
+  Locruss. PDF, Office and image attachments now work on Linux. Tried in Ubuntu under WSL as an ordinary user,
+  with the same test files as on Windows; a shell started in the same sandbox saw no home folder, no `/etc`
+  but one file, no network and no other process. Split models work there too (joined without any tool).
+- **Two independent reviews** of all of the above (attachments and images; coding chats, models and the
+  Linux commit): no high finding, 4 medium, 13 low; all fixed but one (a rename that only changes upper and
+  lower case was refused on Windows; fixed later the same day, see the entry above). Of note: a tool request written as text is always shown first, even with
+  automatic approval (a model may only be repeating a file it read); a move to a name that tools run shows
+  what the file holds; a file is only deleted or moved when Locruss could put it back; the parts of a split
+  model are kept until the joined file is whole when there is room for both.
+- **Intel engine builds measured** on the development PC (Intel Arc built-in GPU, llama.cpp b13623, Qwen3
+  30B-A3B, 512 tokens read and 128 written, twice each):
+
+  | Build | Reading (tokens/s) | Writing (tokens/s) | Whole run |
+  |---|---|---|---|
+  | Vulkan | 1400 | 47.6 | 19 s |
+  | SYCL | 494 | 42.5 | 87 s |
+  | OpenVINO (it chose the processor) | 67 | 9.5 | 153 s |
+
+  Vulkan stays the recommended build; the other two stay behind "Show advanced options".
+- **Looked at and left:** a bundled SearXNG (a server of its own, with Python or Docker to install and keep
+  updated: not something Locruss can set up safely with one click) and Mojeek as a second search provider
+  without a key (its search API is paid for).
+- **Tried:** 132 automated tests pass on Windows, 124 on Linux; the release installer builds. In the Windows
+  app with Qwen3-Coder 30B-A3B: a file deleted, another moved into a new folder, both undone (the folder made
+  for the move was removed again); a scan's pages chosen and a document's pictures added; a painted edit and
+  a two-picture edit. In the Linux app with Qwen2.5-Coder 7B: a command the model wrote as text was shown,
+  approved and run; the same model then lost its way in a file change (it repeated itself and changed nothing).
+
 ### Linux: a first version that builds and runs (2026-12-22)
+*(What this entry lists as missing on Linux — the engines' sandbox, memory limits, self-update — was built
+later the same day: see the first entry above.)*
+
 - **Why now:** Linux was moved ahead of MCP tools. Ubuntu 24.04 was installed under WSL on the development PC
   to build and try it; everything below was tried there, as an ordinary user, and nowhere else.
 - **What was needed.** Most of the code already compiled for Linux: 22 errors in three files. Added:
@@ -973,8 +1139,6 @@ a message fixed.
 - Remaining low-priority: build unsigned and sign in a separate CI step (so dependency build scripts never see
   the signing key); optionally re-verify the engine files at start (today: keep the data folder where only you can
   write).
-- Code signing for the installer (removes the SmartScreen warning). Needs a paid certificate (~€100–400/year)
-  or a free option for open-source projects (e.g. SignPath Foundation); revisit when distributing widely.
 
 ### Release / distribution
 - ✅ Cloud build: `.github/workflows/release.yml` builds the installer on GitHub's Windows runners when a

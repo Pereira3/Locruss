@@ -46,6 +46,8 @@ pub struct Settings {
     /// The user agreed that engines may run without the Windows sandbox on this PC, where they
     /// can't run inside it (asked once, with what it means; taken back in Setup).
     pub run_without_sandbox: bool,
+    /// Coding chats: how long a command the user approved may run before it is ended, in minutes (1 to 60).
+    pub command_minutes: u32,
 }
 
 impl Default for Settings {
@@ -70,16 +72,20 @@ impl Default for Settings {
             speech_model: None,
             speech_language: "auto".into(),
             run_without_sandbox: false,
+            command_minutes: 5,
         }
     }
 }
 
 impl Settings {
     pub fn load(paths: &Paths) -> Settings {
-        fs::read_to_string(paths.settings_file())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        let Ok(text) = fs::read_to_string(paths.settings_file()) else { return Settings::default() };
+        serde_json::from_str(&text).unwrap_or_else(|_| {
+            // Not readable as settings (edited by hand, or damaged): a copy is kept before the
+            // defaults are written over it.
+            let _ = fs::write(paths.settings_file().with_extension("json.bad"), &text);
+            Settings::default()
+        })
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {

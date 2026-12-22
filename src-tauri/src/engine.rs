@@ -424,7 +424,7 @@ pub fn sandbox_proven(paths: &Paths, id: &str) -> bool {
 pub fn note_sandbox_proven(paths: &Paths, id: &str) {
     let note = build_dir(paths, id).join(SANDBOX_NOTE);
     if !note.exists() {
-        let _ = fs::write(note, b"This engine has run inside the Windows sandbox on this PC.\n");
+        let _ = fs::write(note, b"This engine has run inside the sandbox on this PC.\n");
     }
 }
 
