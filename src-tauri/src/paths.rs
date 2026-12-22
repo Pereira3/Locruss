@@ -488,7 +488,10 @@ pub fn remove_all_data(paths: &Paths) -> Result<bool> {
     if !is_data_folder(&paths.root) {
         bail!("{} is not marked as a Locruss data folder, so nothing was deleted", paths.root.display());
     }
-    for (name, _) in FOLDERS {
+    // Chats last: they are the one thing that can't be downloaded again, so if a file that is still
+    // open stops this part-way, they are still there.
+    let (chats, rest): (Vec<_>, Vec<_>) = FOLDERS.iter().partition(|(name, _)| *name == "chats");
+    for (name, _) in rest.into_iter().chain(chats) {
         let p = paths.folder(name);
         if is_link(&p) {
             // A link to a folder elsewhere (e.g. models shared with another app): remove only the link.

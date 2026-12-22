@@ -79,6 +79,15 @@ impl AppState {
     }
     fn begin_task(&self, task: &str) -> Res<Arc<AtomicBool>> {
         let mut tasks = self.tasks.lock().unwrap();
+        // While the data folder is being renamed (coming from Lychnos, or going back) nothing else
+        // starts, and that step itself only starts when nothing else is running: work begun in
+        // between would write into a folder under the name that is being left.
+        if tasks.contains_key(REBRAND) {
+            return Err(RENAMING.into());
+        }
+        if task == REBRAND && !tasks.is_empty() {
+            return Err("Wait until the running download, import or attachment has finished (or cancel it) first.".into());
+        }
         if tasks.contains_key(task) {
             return Err("Already in progress.".into());
         }
@@ -148,6 +157,10 @@ fn activate_root(state: &AppState, root: PathBuf) -> anyhow::Result<()> {
 #[tauri::command]
 async fn set_root(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<()> {
     not_while_generating(&state)?;
+    // Held for the whole move: the renaming step can't begin in the middle of it (nor this in the
+    // middle of that).
+    state.begin_task("data-folder").map_err(|e| busy_or(e, "The data folder is already being changed."))?;
+    let _held = Held(&state, "data-folder".into());
     if state.is_running("import") {
         return Err("Wait until the model file has been imported (or cancel it) first.".into());
     }
@@ -195,13 +208,41 @@ struct RebrandStep {
     detail: String,
 }
 
+/// Task held for the whole of "Continue" and "Go back to Lychnos" (see `begin_task`).
+const REBRAND: &str = "rebrand";
+/// What anything else is told while that step is at work.
+const RENAMING: &str = "Wait a moment: Locruss is still renaming your data folder.";
+
+/// Why a task could not begin: the renaming step says so itself, anything else gets `other`.
+fn busy_or(e: String, other: &str) -> String {
+    if e == RENAMING { e } else { other.to_string() }
+}
+
+/// Ends a task when it goes out of scope, on every way out.
+struct Held<'a>(&'a AppState, String);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.end_task(&self.1);
+    }
+}
+
+/// Held while files are being attached: they are written into the data folder, so this and the
+/// renaming of that folder keep each other out.
+fn attaching(state: &AppState) -> Res<Held<'_>> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let task = format!("attach:{}", N.fetch_add(1, Ordering::Relaxed));
+    state.begin_task(&task)?;
+    Ok(Held(state, task))
+}
+
 fn quiet_for_rebrand(state: &AppState) -> Res<()> {
     not_while_generating(state)?;
     if paths::is_preview() {
         return Err("Not available in the first-run preview.".into());
     }
     if !state.tasks.lock().unwrap().is_empty() {
-        return Err("Wait until the running download or import has finished (or cancel it) first.".into());
+        return Err("Wait until the running download, import or attachment has finished (or cancel it) first.".into());
     }
     Ok(())
 }
@@ -212,6 +253,8 @@ fn quiet_for_rebrand(state: &AppState) -> Res<()> {
 async fn rebrand_apply(app: AppHandle, state: State<'_, AppState>) -> Res<Vec<RebrandStep>> {
     let _turn = RebrandTurn::take()?;
     quiet_for_rebrand(&state)?;
+    state.begin_task(REBRAND)?;
+    let _held = Held(&state, REBRAND.into());
     let old = state.paths()?;
     state.server.stop(&app, &old).await;
     let before = rebrand::status(Some(&old.root));
@@ -283,6 +326,8 @@ async fn rebrand_apply(app: AppHandle, state: State<'_, AppState>) -> Res<Vec<Re
 async fn rebrand_go_back(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
     let _turn = RebrandTurn::take()?;
     quiet_for_rebrand(&state)?;
+    state.begin_task(REBRAND)?;
+    let _held = Held(&state, REBRAND.into());
     let old = state.paths()?;
     state.server.stop(&app, &old).await;
     let went = rebrand::go_back(&old.root).map_err(|e| format!("{e:#}"))?;
@@ -354,6 +399,9 @@ async fn uninstall_everything(app: AppHandle, state: State<'_, AppState>) -> Res
     if paths::is_preview() {
         return Err("Not available in first-run preview mode.".into());
     }
+    if state.is_running(REBRAND) {
+        return Err(RENAMING.into());
+    }
     // Data still under Lychnos's name may still be Lychnos's to use: never deleted from here.
     if !paths::is_locruss_data_folder(&state.paths()?.root) {
         return Err("Your data folder still has Lychnos's name. Restart Locruss and choose Continue (or Go back to Lychnos) first.".into());
@@ -366,9 +414,26 @@ async fn uninstall_everything(app: AppHandle, state: State<'_, AppState>) -> Res
     }
     let paths = state.paths()?;
     state.server.stop(&app, &paths).await;
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await; // let downloads and the engine release files
-
-    let root_removed = paths::remove_all_data(&paths).map_err(err)?;
+    // Downloads, an image or a dictation being made end once they see the flag: waited for, so
+    // their files are closed before anything is deleted.
+    for _ in 0..50 {
+        if state.tasks.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await; // and the engine releases its files
+    // A file can stay open for a moment after its program ended: tried a few times. Chats are
+    // deleted last (see `remove_all_data`), so a failure here has not removed them.
+    let mut removed = paths::remove_all_data(&paths);
+    for _ in 0..5 {
+        if removed.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        removed = paths::remove_all_data(&paths);
+    }
+    let root_removed = removed.map_err(err)?;
     paths::remove_config();
     #[cfg(windows)]
     sandbox::remove_profile();
@@ -1099,7 +1164,7 @@ async fn transcribe(state: State<'_, AppState>, audio: String) -> Res<String> {
     if view.busy {
         return Err("Dictation is being set up: wait until the download has finished.".into());
     }
-    let cancel = state.begin_task(SPEAKING).map_err(|_| "Still working on the last recording.")?;
+    let cancel = state.begin_task(SPEAKING).map_err(|e| busy_or(e, "Still working on the last recording."))?;
     let language = view.language;
     let result = tauri::async_runtime::spawn_blocking(move || speech::transcribe(&paths, &engine, m, &pcm, &language, &cancel)).await;
     state.end_task(SPEAKING);
@@ -1238,7 +1303,7 @@ async fn create_image(
     };
     let build = engine_id.as_deref().and_then(engine::find);
 
-    let cancel = state.begin_task(GENERATING).map_err(|_| BUSY.to_string())?;
+    let cancel = state.begin_task(GENERATING).map_err(|e| busy_or(e, BUSY))?;
     *state.generation.lock().unwrap() = Some(cancel.clone());
     let progress = |text: String, fraction: Option<f64>| {
         let _ = on_event.send(chats::ChatEvent::Progress { text, fraction });
@@ -1674,7 +1739,7 @@ async fn context_options(state: State<'_, AppState>) -> Res<ContextChoices> {
 async fn start_engine(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     // Held while starting, so an image can't begin (and measure the free memory) while a chat model
     // is still loading, and the other way round.
-    state.begin_task(GENERATING).map_err(|_| BUSY.to_string())?;
+    state.begin_task(GENERATING).map_err(|e| busy_or(e, BUSY))?;
     let r = start(&app, &state).await;
     state.end_task(GENERATING);
     r
@@ -1818,7 +1883,7 @@ async fn send_message(
     let paths = state.paths()?;
     let settings = state.settings();
     let keep_loaded = keep_loaded.unwrap_or(false);
-    let cancel = state.begin_task(GENERATING).map_err(|_| BUSY.to_string())?;
+    let cancel = state.begin_task(GENERATING).map_err(|e| busy_or(e, BUSY))?;
     *state.generation.lock().unwrap() = Some(cancel.clone());
     // A chat with a project folder is a coding chat. The folder chosen for a new chat goes with its first message.
     let new_project = if chat_id.is_none() { state.pending_project.lock().unwrap().clone() } else { None };
@@ -1972,6 +2037,7 @@ struct AttachOutcome {
 }
 
 async fn attach_paths(app: &AppHandle, state: &AppState, files: Vec<PathBuf>) -> Res<AttachOutcome> {
+    let _held = attaching(state)?;
     let paths = state.paths()?;
     let files: Vec<PathBuf> = files.into_iter().take(attach::MAX_PER_MESSAGE).collect();
     // The page shows a "Reading…" placeholder for each file until it is ready.
@@ -2013,6 +2079,7 @@ async fn pick_attachments(app: AppHandle, state: State<'_, AppState>) -> Res<Att
 /// An image pasted into the message box.
 #[tauri::command]
 async fn attach_pasted(state: State<'_, AppState>, name: String, data: String) -> Res<attach::Added> {
+    let _held = attaching(&state)?;
     attach::add_pasted(&state.paths()?, &name, &data).await.map_err(err)
 }
 
@@ -2099,7 +2166,8 @@ async fn clear_folder(app: AppHandle, state: State<'_, AppState>, key: String) -
     if key == "root" {
         return Err("Clear the folders one by one.".into());
     }
-    if !state.tasks.lock().unwrap().is_empty() && (key == "models" || key == "engines") {
+    // (A file being attached is not a download: it has nothing to do with these two folders.)
+    if state.tasks.lock().unwrap().keys().any(|t| !t.starts_with("attach:")) && (key == "models" || key == "engines") {
         return Err("Wait for the running downloads to finish (or cancel them) first.".into());
     }
     if key == "images" && state.is_running(SPEAKING) {

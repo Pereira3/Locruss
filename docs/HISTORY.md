@@ -91,6 +91,21 @@ release workflow were read in full and found sound.
   one step), leaving the answer waiting; the keyboard is no longer moved to *Search*; invisible characters are
   removed from a search, so what is shown is what is sent. Tried in the app before these last fixes: a real
   dictation, *Don't search* and *Search*.
+- **Two timing cases from the whole-app review, fixed:** while *Continue* or *Go back to Lychnos* is at work,
+  nothing else can start (a message, a download, a model), and the step only starts when nothing else is running,
+  so nothing can be written under the name being left. *Delete everything* waits for running work to end, tries
+  again for a few seconds if a file is still open, and deletes chats last, so stopping part-way no longer loses
+  them. Neither was tried for real: the first needs an installed Lychnos, the second deletes all data.
+- **Review of those two fixes (one reviewer):** no high finding. Fixed: attaching files took no part in the new
+  rule, so files dropped during the step could still be written under the old name (attaching and the renaming
+  now keep each other out); moving the data folder and *Delete everything* are refused during the step; the
+  message shown meanwhile says the folder is being renamed, whichever way.
+- **And a last review of those (one reviewer):** no high or medium finding. Fixed: moving the data folder now
+  holds its own place for its whole length; clearing the models or engines folder is not refused because a file
+  is being attached; the message names attachments too. Tried in the app afterwards: two pictures pasted at the
+  same moment and a text file through the Windows dialog were attached and removed again.
+- **Not changed, by decision:** the record of an engine's files stays in the engine's folder (listed with the
+  residual risks in the roadmap).
 
 ## 0.2.0 (2026-12-15)
 
