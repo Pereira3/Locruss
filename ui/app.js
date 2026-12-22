@@ -1187,7 +1187,9 @@ function messageEl(m) {
     bubble.appendChild(md(m.content));
     // A local model sometimes says it changed a file when it did not: the chat says what is true.
     const inProject = (m.tools || []).some((t) => ["list", "file", "find", "change"].includes(t.kind));
-    if (m.created && inProject && !(m.tools || []).some((t) => t.kind === "change" && ui.changes?.[t.change]?.status === "applied")) {
+    // (Not said when a command ran: what a command does to files is not known here.)
+    const ran = (m.tools || []).some((t) => t.kind === "run" && !/^(not run|refused)/.test(t.detail || ""));
+    if (m.created && inProject && !ran && !(m.tools || []).some((t) => t.kind === "change" && ui.changes?.[t.change]?.status === "applied")) {
       const none = document.createElement("div");
       none.className = "msg-meta";
       none.textContent = "No files were changed by this answer.";
@@ -1651,6 +1653,25 @@ function toolsEl(tools) {
     const label = inProject || (t.kind === "search"
       ? `🔎 Searched “${esc(t.input)}”`
       : `📄 Read ${esc(t.detail && t.detail !== t.input ? t.detail : host(t.input) || t.input)}`);
+    // A command in the project folder: what ran, how it ended, and what it wrote (as text only).
+    if (t.kind === "run") {
+      const declined = /^not run/.test(t.detail || ""), refused = /^refused: /.test(t.detail || "");
+      const notRun = declined || refused;
+      det.className = "tool run" + (t.running ? " running" : "") + (!t.running && !notRun && t.ok === false ? " failed" : "");
+      const sum = document.createElement("summary");
+      const code = document.createElement("code");
+      code.textContent = t.input;
+      sum.append(t.running ? "▶ Running " : notRun ? "▶ Did not run " : "▶ Ran ", code, t.running ? "" : declined ? ": you chose not to" : refused ? ` — ${t.detail.replace(/^refused: /, "")}` : t.detail ? ` · ${t.detail}` : "");
+      det.append(sum);
+      if (t.output != null) {
+        const out = document.createElement("pre");
+        out.className = "run-output";
+        out.textContent = t.output.trim() || "(the command wrote nothing)";
+        det.append(out);
+      }
+      box.appendChild(det);
+      continue;
+    }
     // A search the user chose not to send is not a failure, and was not a search.
     if (t.kind === "search" && t.ok === false && /^not sent/.test(t.detail || "")) {
       det.className = "tool";
@@ -1756,6 +1777,37 @@ async function undoChanges(ids) {
   if (ui.chatId !== chatId) return;
   renderMessages();
   if (failed.length) hint(failed.length === 1 ? failed[0] : `${failed.length} changes could not be undone. The first: ${failed[0]}`, true); else clearHint();
+}
+
+/// A command the AI wants to run in the project folder, shown before anything runs. Asked every
+/// time: nothing makes this automatic.
+function askCommand(el, ev) {
+  el.querySelector(".ask")?.remove();
+  const c = ev.command;
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const box = mk("div", "ask ask-command");
+  box.append(mk("div", "", "▶ The AI wants to run this command in your project folder:"));
+  box.append(mk("pre", "ask-cmd", c.command));
+  const where = mk("div", "muted small");
+  where.append("Program: ", mk("code", "", c.program), " · runs in: ", mk("code", "", c.folder ? c.folder : "the project folder"));
+  box.append(where);
+  for (const n of c.notes || []) box.append(mk("div", "ask-warn", "⚠ " + n));
+  box.append(mk("div", "muted small", "It runs as you, with your rights on this PC, and can change or delete files. Read it before you say yes. “Run” tells pip, npm, cargo, git and tools that use proxy settings to stay offline; Locruss cannot enforce that for every program."));
+  const row = mk("div", "ask-actions");
+  const answer = (allow, internet) => { box.remove(); invoke("answer_search", { id: ev.id, allow, always: internet }).catch(() => {}); };
+  for (const [label, cls, allow, internet] of [["Run", "btn small primary", true, false], ["Run with internet access", "btn small", true, true], ["Don't run", "btn small", false, false]]) {
+    const b = mk("button", cls, label);
+    b.type = "button";
+    b.disabled = true; // a second click meant for the card before this one must not land here
+    b.onclick = () => answer(allow, internet);
+    row.appendChild(b);
+  }
+  setTimeout(() => row.querySelectorAll("button").forEach((b) => { b.disabled = false; }), 500);
+  box.append(row);
+  el.appendChild(box);
+  // The command itself must be in view, not only the buttons under it.
+  box.scrollIntoView({ block: box.offsetHeight > window.innerHeight * 0.6 ? "start" : "nearest" });
+  // (The keyboard is not moved to it: Enter typed for something else must never run a command.)
 }
 
 /// A change the AI proposes, shown before anything is written.
@@ -1994,6 +2046,9 @@ $("#composer").onsubmit = async (e) => {
       return;
     } else if (ev.kind === "askChange") {
       askChange(el, ev);
+      return;
+    } else if (ev.kind === "askCommand") {
+      askCommand(el, ev);
       return;
     } else if (ev.kind === "changed") {
       ui.changes[ev.change.id] = ev.change;
@@ -2255,7 +2310,7 @@ function renderCodingLine() {
     parts.push(sep());
     if (p) {
       const f = el("span", "proj", `📁 ${p.name}`);
-      f.title = `${p.folder}\nIn this chat the AI can list, read and search the files in this folder, and propose changes to them: you see each change and decide whether it is applied. It cannot delete files or run anything, and web search is not used.`;
+      f.title = `${p.folder}\nIn this chat the AI can list, read and search the files in this folder, and propose changes to them: you see each change and decide whether it is applied. It can also propose a command to run there (tests, a build): you see each command and decide whether it runs. Web search is not used.`;
       const x = link("✕", "Remove the folder from this chat (the folder itself is not touched)", removeProject);
       x.classList.add("proj-x");
       x.setAttribute("aria-label", "Remove the project folder from this chat");
@@ -2275,7 +2330,7 @@ function renderCodingLine() {
       }
       if (!coder) parts.push(sep(), link("Get a coding model", "A project folder needs a coding model. Opens Setup.", () => switchView("setup")));
     } else {
-      parts.push(link("📁 Add project folder", "Let the AI read the files of one project of yours in this chat and propose changes to them, which you approve. It cannot delete files or run anything.", addProject));
+      parts.push(link("📁 Add project folder", "Let the AI read the files of one project of yours in this chat, and propose changes to them and commands to run there, which you approve one by one.", addProject));
     }
   } else {
     parts.push(el("span", "who", "answered by your chat model"));
@@ -2318,7 +2373,7 @@ async function addProject() {
       ui.autoChanges = false; // asked again for a new folder
       ui.project = picked;
       if (ui.chat) { ui.chat.project = picked.folder; ui.chat.coding = true; }
-      hint(`The AI can now read the files in “${picked.name}” in this chat and propose changes to them, which you approve. Web search is not used here.`);
+      hint(`The AI can now read the files in “${picked.name}” in this chat, and propose changes and commands, which you approve. Web search is not used here.`);
     }
   } catch (err) {
     hint(String(err), true);
@@ -2334,7 +2389,7 @@ async function removeProject(quiet = false) {
     await invoke("clear_project", { chatId: ui.chatId });
     ui.project = null;
     if (ui.chat) delete ui.chat.project;
-    const read = (ui.chat?.messages || []).some((m) => (m.tools || []).some((t) => ["list", "file", "find", "change"].includes(t.kind)));
+    const read = (ui.chat?.messages || []).some((m) => (m.tools || []).some((t) => ["list", "file", "find", "change", "run"].includes(t.kind)));
     ui.autoChanges = false; // it was given for that folder
     const note = read ? " Web search stays off in this chat, because it has read your files." : "";
     hint(`Project folder removed from this chat. The folder itself was not touched.${note}`);

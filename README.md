@@ -67,7 +67,11 @@ Windows 10; the installer adds it only if it is missing.
     to them. Each change is shown as a card (removed lines in red, added lines in green) and **nothing is written
     until you press Apply**; every applied change has **Undo**, because Locruss keeps a copy of the file as it
     was. *Changes: ask me first* in that line can be switched to apply changes at once in that chat (off again
-    when Locruss is closed). It can only work inside that folder and **cannot delete files or run anything**;
+    when Locruss is closed). It can also **propose a command** to run in that folder (the project's tests or build, `git status`):
+    the chat shows the exact command and **nothing runs until you press Run**, every time. A command is one
+    program with its arguments (no pipes, no chaining, no shell), it runs as you, and it is ended after five
+    minutes or with Stop. *Run* tells common tools to stay offline; *Run with internet access* is for a
+    command that needs it. The AI cannot delete files itself;
     files that usually hold passwords or keys (such as `.env`) are never read or written, web search is not used in such a chat (also after the folder is removed), and the chat shows every file it read and every search it made. A
     project folder needs a coding model. Check its answers against the code: local models make mistakes.
   - **🎨 Image**: your message becomes the description of a picture to create, or of a change to a picture (see

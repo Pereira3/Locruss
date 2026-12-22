@@ -179,8 +179,12 @@
                 copy of the file as it was), which works as long as the file was not changed again since. In the line
                 above the message box, <b>Changes: ask me first</b> can be switched to apply changes at once in that
                 chat; it is off again when Locruss is closed, and files of tool settings (names starting with a dot)
-                are always shown first. It can only work inside that folder, and it <b>cannot delete files or run
-                anything</b>. Files that usually hold passwords
+                are always shown first. It can also <b>propose a command</b> to run in the folder, such as the
+                project's tests or build: the chat shows the exact command and <b>nothing runs until you press
+                Run</b>, every time (this is never automatic). A command is one program with its arguments, with no
+                pipes or chaining, and it runs as you, so read it first. <b>Run</b> tells common tools to stay
+                offline; <b>Run with internet access</b> is for a command that needs it. A command is ended after
+                five minutes or with Stop. The AI cannot delete files itself. Files that usually hold passwords
                 or keys (such as <code>.env</code>) are never read or written, and web search is not used in such a chat, also after the folder is removed. The chat
                 shows every file it read and every search it made. A project folder needs a coding model, because general models guess too
                 much about code they have not read. Check what it says against the code: local models make mistakes.

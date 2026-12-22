@@ -15,6 +15,84 @@ because it records the design and security decisions behind each feature. Newest
 
 ## Not yet released (from 2026-12-16)
 
+### Coding coworker, step 3: commands you approve (2026-12-22)
+- **What:** in a coding chat with a project folder, the AI can propose a command to run there (`run_command`).
+  The chat shows the exact command, the program file that would start and the folder, with **Run**, **Run with
+  internet access** and **Don't run**. Asked every time; nothing makes it automatic. The result is a line in the
+  answer with the exit code, the time and (opened) the end of what the command wrote.
+- **How (`src-tauri/src/commands.rs`):**
+  - No shell: the line is split into a program and its arguments; pipes, redirection, `&&`, `;`, backticks and
+    variables are refused, and so are shells, script hosts and remote-login programs.
+  - A bare name runs only a program from the PC's PATH, never a file of the project; a program of the project
+    runs by its path, and the card says so.
+  - It runs in the project folder (or a folder inside it), as the user. Git looks no higher than the project
+    folder for a repository.
+  - The environment is the user's without variables that look like passwords or keys, and nothing can wait for
+    input. Unless "with internet" is chosen, proxy settings point nowhere and pip, npm, cargo, Git and others are
+    told to work offline.
+  - A Windows job ends the command and everything it started after five minutes, on Stop and when Locruss
+    closes, and caps their memory. The last 256 KB of output are kept; the chat keeps the last 6000 characters.
+  - The output goes to the model as untrusted text. After a command the user did not allow, the answer runs no
+    more commands.
+- **Not in the sandbox:** see the roadmap's known limits. This replaces the earlier plan ("in the sandbox where
+  that works"), which does not work for developer tools without changing permissions on the user's folders.
+- **Trial (Qwen3-Coder 30B-A3B, a small Python project with one failing test):** asked to run the tests, the model
+  tried pytest (not installed), then three other ways until the tests ran, each shown and approved; it then fixed
+  the cause (a change card, approved) and ran them again: 3 tests OK. A declined `git status` was not run and the
+  model said so. It did more than asked once (fixed the bug when only asked for the result). Builds, npm and
+  cargo were not tried.
+- **First review (whole change):** nothing high. Four medium and eleven low, all changed:
+  - A shell could be reached under its short Windows name (`POWERS~1`): the program's real name and place are
+    now what is checked and shown.
+  - Characters that can't be seen, or that turn text around, are refused in a command.
+  - A refused command, or one that could not start, was shown and exported as "Ran": it now reads "Did not run"
+    with the reason.
+  - A harmless-looking command can run a file the AI changed a moment earlier: the card now names the files this
+    answer changed, and says when changes are applied without asking in the chat.
+  - Smaller: programs a command starts by name are not looked for in the project folder first; Git does not
+    start a watcher named in the project's own settings; notes on the card for code given on the command line
+    and for git commands that start other programs; more shells and remote tools refused; an argument with a
+    quote inside reads as one argument; more kinds of secret variables are held back (and Git's author name is
+    not); a command is not run when no room is left for its output; the buttons can't be pressed for half a
+    second after the card appears; window-title codes are removed from output; reading the output can't hang
+    the answer.
+  - Not changed then: the command was started and only then put under the limits (closed afterwards: a
+    command is now started paused and let run once it is under them); DLL files of the project can be loaded
+    by a program run there, which is part of running in a project.
+- **Second review (the fixes, and the whole file again):** nothing high. Two medium and fifteen low:
+  - A plain folder of the project could be made to look like a Git repository with settings of its own, so
+    that `git st` started another program: Git is now told not to accept such folders (tried by hand: the
+    planted shortcut ran without the setting and is refused with it), and the card has a note for options that
+    point Git elsewhere and for words that are not Git's usual commands.
+  - A command that ran left no record when the answer failed afterwards: it is now kept with its output.
+  - Smaller: Microsoft Store programs and names like `python3.12` are found again; blank characters that are
+    not spaces and wide forms of quotes are refused; a path is shown as the path that is used; the note about
+    code on the command line fires less often by mistake and also covers awk, sed and `npx -c`; file names in
+    the "this answer changed files" note are quoted, cut short and sorted; the folder argument is checked;
+    addresses with a name and password in them are not passed on; trouble after a command started reads
+    "ended", not "did not run"; the command stays in view on a tall card and always reads left to right.
+  - Not changed, and now in the roadmap's known limits: a project's own `.git` settings can make Git start
+    other programs; programs a command starts by name may be looked for in the project folder first.
+- **Third review (only the last fixes, and starting a command paused):** nothing high. One medium and six low,
+  all changed: `git grep -O<program>` now gets the "can start other programs" note; options that take a value
+  can no longer hide a shortcut from that note; `npx`, `npm init` and `npm create` are noted as able to download
+  and run a program; an address with only a key before the "@" is not passed on; the programs that open a Linux
+  system installed on the PC are refused like other shells; full-width characters are refused with a message
+  that says so; a command that could not be let run is reported, not left waiting.
+- **Last trial, on the final code (same model, the project now a Git repository):** tests run (pytest missing,
+  then unittest: 3 OK after the fix, whose card named the changed file); `git status` ran inside the project
+  only; a declined `git log` was not run and the model said so; `cmd /c dir` was refused with the reason. After
+  that refusal the model proposed five more commands nobody asked for (`ls -la`, `git diff`…), each needing a
+  click.
+
+### Decided: the image model is not kept loaded between images (2026-12-22)
+- **Measured** from the log of one picture on this PC (Z-Image Turbo, Vulkan, integrated graphics): about 115 s in
+  all, of which loading the three model files about 3 s, reading the description about 3 s, drawing (8 steps)
+  about 84 s and decoding about 25 s. The first step took about 7 s longer than the others (probably warm-up).
+- **So** keeping the model loaded would save roughly 3 to 10 s of 115, while holding about 6 GB of memory and
+  needing `sd-server` (a program that stays running and listens, unlike `sd-cli`, which makes one image and
+  exits). Removed from the roadmap, with the security note that belonged to it.
+
 ### Coding coworker, step 2: changes you approve (2026-12-22)
 - **What:** in a coding chat with a project folder, the AI can propose a change to a file or a new file. The chat
   shows it as a card (removed lines red, added lines green) with **Apply**, **Apply, and don't ask again in this

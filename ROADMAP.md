@@ -41,8 +41,6 @@ See also **Known limitations** at the end.
 - Images inside documents; choosing pages of a scanned PDF (its first 10 pages are used) or of a Word file.
 
 ### Creating images
-- Keep the image model loaded between images (`sd-server`, run like the chat engine: in the sandbox, on a socket file)
-  if reloading for each image proves too slow.
 - Editing: painting a mask
   to change only part of a picture (`--mask`); several reference pictures at once (FLUX.2 supports it).
 
@@ -66,11 +64,6 @@ See also **Known limitations** at the end.
   context.
 
 ## 2. Security follow-ups
-- **Keeping the image model loaded (`sd-server`) is a security decision, not just speed.** Unlike `sd-cli`
-  (which opens no port), the server listens on a local port, has a built-in web page, writes previews to an
-  output folder and has download options. It can be given a key file and `127.0.0.1` only, and the chat engine now
-  shows the way: in the sandbox, listening on a socket file that Locruss passes requests on to (if `sd-server`
-  supports one). It still needs its own review.
 - **Residual risks** (documented, no simple fix): engine downloads trust llama.cpp's and stable-diffusion.cpp's
   GitHub releases (the fingerprint comes from the same place); a malicious model file is the strongest remaining
   route for user-added models; `latest.json` itself is unsigned (someone with repo write access could point
@@ -108,9 +101,23 @@ See also **Known limitations** at the end.
     that tools run but that have no dot (`package.json` scripts, `Makefile`, `build.rs`) are written without
     asking, so it is for projects the user trusts (the switch says so).
   - Folders made for a new file stay when the file's creation is undone.
-- **Step 3, later: running commands** (tests, builds, Git). Each command is confirmed by the user and is never
-  covered by automatic approval. It runs in the Windows sandbox where that works (no network, the project
-  folder only, memory and time limits, ended with Locruss).
+- **Step 3, built (not yet released): commands the user approves.** The AI proposes one command (tests, a build,
+  `git status`); the chat shows the exact program and arguments with **Run**, **Run with internet access** and
+  **Don't run**. Asked every time: automatic approval of file changes never covers commands. Details in
+  [docs/HISTORY.md](docs/HISTORY.md).
+- **Known limits of step 3:**
+  - **Commands do not run in the Windows sandbox.** Developer tools (Python, Git, npm, cargo) need the user's
+    own folders and settings, which the sandbox can only be given by changing who may use those folders. A
+    command therefore runs as the user, with the user's rights: the protection is that the user reads and
+    approves each one.
+  - **"Offline" is a request, not a block.** *Run* points proxy settings nowhere and tells pip, npm, cargo, Git
+    and others to work offline; a program that ignores those settings can still reach the internet.
+  - One program with its arguments per command: no pipes, redirection or chaining, and no shells.
+  - A command can't be answered (no input) and is ended after five minutes.
+  - **A downloaded project can make a tool start other programs.** Git settings inside the project's `.git`
+    (shortcuts, an outside diff program, hooks), scripts in `package.json`, a `Makefile` or `build.rs` all run
+    when the matching command is approved. Only run commands in projects you trust.
+  - The model sometimes proposes commands nobody asked for. Each one still needs a click.
 - **Limits that stay:** no web in a project chat; file contents and names are untrusted text for the model
   (fenced like web pages and attachments); a project folder needs a coding model.
 - **Known limits of step 1:**

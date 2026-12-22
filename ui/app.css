@@ -470,7 +470,14 @@ body:has(.preview-banner) .screen, body:has(.preview-banner) #app { height: calc
 .ask { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); font-size: 13.5px; }
 .ask b { overflow-wrap: anywhere; }
 .ask-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.ask-change { width: 100%; box-sizing: border-box; }
+.ask-change, .ask-command { width: 100%; box-sizing: border-box; }
+.ask-cmd { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-family: ui-monospace, Consolas, monospace; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-command code { overflow-wrap: anywhere; }
+.ask-warn { margin: 6px 0; color: var(--warn); font-size: 13px; overflow-wrap: anywhere; }
+/* A command reads left to right, in the order it runs, whatever letters are in it. */
+.ask-cmd, .tool.run code { direction: ltr; unicode-bidi: bidi-override; }
+.tool.run code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.run-output { margin: 4px 0 6px 14px; padding: 8px 10px; max-height: 320px; overflow: auto; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); color: var(--text); font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-change .change { margin-top: 8px; }
 .ask-change .change-path { white-space: normal; overflow-wrap: anywhere; } /* the whole path, when approving */
 

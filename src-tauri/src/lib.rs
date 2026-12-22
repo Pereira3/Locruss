@@ -1,5 +1,6 @@
 mod attach;
 mod changes;
+mod commands;
 mod chats;
 mod context;
 mod download;
