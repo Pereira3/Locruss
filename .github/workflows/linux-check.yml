@@ -107,7 +107,8 @@ jobs:
             echo "loaded: $(sudo aa-status 2>/dev/null | grep -E '^\s+locruss$' | tr -d ' ' || true)"
             # The test program stands where the .deb puts Locruss, so that the profile as it is
             # shipped applies to it.
-            test_exe=$(find target/debug/deps -maxdepth 1 -type f -name "locruss-*" -executable -printf "%T@ %p\n" | sort -rn | head -1 | cut -d" " -f2)
+            test_exe=$(cargo test --lib --locked --no-run --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .profile.test == true) | .executable' | tail -1)
+            echo "the test program: ${test_exe##*/}"
             sudo cp "$test_exe" /usr/bin/locruss
             /usr/bin/locruss --ignored trial_linux_sandbox --nocapture 2>&1 | grep -E "TRIAL|panicked|test result"
             sudo rm -f /usr/bin/locruss
