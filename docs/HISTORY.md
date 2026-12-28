@@ -28,6 +28,11 @@ because it records the design and security decisions behind each feature. Newest
   each token as it arrives, and is set to the engine's own count at the end of every step (`ChatEvent::Context`).
   During an answer it includes what the AI reads and thinks, which is not kept, so it can drop when the answer
   ends. Tried in the app: 180 → 637 while writing, 661 measured at the end.
+- **The warning also comes during an answer**, from the moving figure: at 75% it says the answer is filling the
+  context, at 90% that it is about to stop unfinished and that Stop and making room come first. The open panel
+  moves too (bar, totals, and a line for what the answer has in view so far); its two buttons wait for the
+  answer's end. Tried with a 4K context: the note appeared at 77% and turned red at 91% while a long answer was
+  written, before it was cut at 100%.
 - **The note from 75%** is now a box with the explanation and buttons (Continue in a new chat, Compact this
   chat, How does this work?, Not now). Closed, it returns at 90% and after the next answer.
 - **Continue in a new chat:** the loaded model writes a summary (what the user wants, facts and decisions, what

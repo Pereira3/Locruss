@@ -2194,28 +2194,21 @@ function renderCtx() {
     : `This chat uses ${pct}% of what the AI can keep in view (${ctxK(ui.ctx.used)} of ${ctxK(ui.ctx.size)} tokens). Click to see where it went and how to make room.`;
   btn.title = about;
   btn.setAttribute("aria-label", about);
-  if (ui.ctxLive) return; // the note above the message box waits for the answer's end
+  ctxFigures(); // the panel, when it is open, moves with it
 
   const line = $("#ctx-line");
+  const live = !!ui.ctxLive;
   const hide = !shown || level === 0 || (ui.ctxSeen[ui.chatId] || 0) >= level;
+  // (Drawn again only when what it says changes: its buttons must stay still under the pointer.)
+  const key = hide ? "" : `${ui.chatId}|${level}|${pct}|${live}`;
+  if (line.dataset.key === key) return;
+  line.dataset.key = key;
   line.classList.toggle("hidden", hide);
   line.classList.toggle("ctx-full", level === 2);
   line.replaceChildren();
   if (hide) return;
   const text = mk("div", "text");
-  const head = mk("b", "", level === 2 ? `This chat is almost full (${pct}%). ` : `This chat is ${pct}% full. `);
-  text.append(head, level === 2
-    ? "The AI can only keep a fixed amount of a chat in view, and this one has nearly used it up. Soon it will not be able to answer here. Make room now, so nothing is lost:"
-    : "The AI can only keep a fixed amount of a chat in view (its context), and everything in the chat counts: your messages, its answers, attached files. When it is full the AI can't answer here any more. You can move on without losing the thread:");
   const acts = mk("div", "acts");
-  const go = mk("button", "btn small primary", "Continue in a new chat");
-  go.type = "button";
-  go.title = "The AI writes a summary of this chat and a new chat starts from it. This chat stays as it is.";
-  go.onclick = () => openCtx("new");
-  const compact = mk("button", "btn small", "Compact this chat");
-  compact.type = "button";
-  compact.title = "A summary takes the place of the older messages for the AI. You still see all of them.";
-  compact.onclick = () => openCtx("compact");
   const how = mk("button", "btn small", "How does this work?");
   how.type = "button";
   how.onclick = showCtxGuide;
@@ -2223,8 +2216,51 @@ function renderCtx() {
   later.type = "button";
   later.title = level === 2 ? "Hide this note" : "Hide this note (it returns when the chat is almost full)";
   later.onclick = () => { ui.ctxSeen[ui.chatId] = level; renderCtx(); };
-  acts.append(go, compact, how, later);
+  if (live) {
+    // While the answer is written: what is happening, and what can be done right now.
+    text.append(mk("b", "", level === 2 ? `Almost full (${pct}%) while the AI writes. ` : `${pct}% full while the AI writes. `), level === 2
+      ? "The AI can only keep a fixed amount in view, and this answer is about to reach it: it would stop there, unfinished. You can press Stop now and make room (continue in a new chat, or compact this one), then ask again."
+      : "The AI can only keep a fixed amount in view (its context), and this answer is filling it. If it fills up, the answer stops there. When the answer ends you can continue in a new chat or compact this one.");
+    acts.append(how, later);
+  } else {
+    text.append(mk("b", "", level === 2 ? `This chat is almost full (${pct}%). ` : `This chat is ${pct}% full. `), level === 2
+      ? "The AI can only keep a fixed amount of a chat in view, and this one has nearly used it up. Soon it will not be able to answer here. Make room now, so nothing is lost:"
+      : "The AI can only keep a fixed amount of a chat in view (its context), and everything in the chat counts: your messages, its answers, attached files. When it is full the AI can't answer here any more. You can move on without losing the thread:");
+    const go = mk("button", "btn small primary", "Continue in a new chat");
+    go.type = "button";
+    go.title = "The AI writes a summary of this chat and a new chat starts from it. This chat stays as it is.";
+    go.onclick = () => openCtx("new");
+    const compact = mk("button", "btn small", "Compact this chat");
+    compact.type = "button";
+    compact.title = "A summary takes the place of the older messages for the AI. You still see all of them.";
+    compact.onclick = () => openCtx("compact");
+    acts.append(go, compact, how, later);
+  }
   line.append(text, acts);
+}
+
+/// The panel's figures: the bar, the totals and where the context went. Drawn again as an answer
+/// is written, with a line for what that answer has in view so far.
+function ctxFigures() {
+  const box = $("#ctx-figures");
+  if (!box || $("#ctx-modal").classList.contains("hidden") || !ui.ctx?.size) return;
+  const r = ui.ctx;
+  const used = Math.min(r.size, ctxUsed());
+  const share = ctxShare();
+  const pct = Math.round(share * 100);
+  const bar = mk("div", "ctx-bar" + (share >= 0.9 ? " full" : share >= 0.75 ? " warn" : ""));
+  const fill = document.createElement("i");
+  fill.style.width = Math.max(1, pct) + "%";
+  bar.append(fill);
+  const free = Math.max(0, r.size - used);
+  const nums = mk("div", "ctx-nums");
+  nums.append(mk("b", "", `${pct}% used`), ` · ${ctxK(used)} of ${ctxK(r.size)} tokens · ${ctxK(free)} free` + (ui.ctxLive ? " (the AI is writing)" : r.measured ? "" : " (estimated: the AI has not answered here since)"));
+  const parts = mk("div", "ctx-parts");
+  const row = (what, tokens) => parts.append(mk("span", "", what), mk("span", "", ctxK(tokens)), mk("span", "", Math.round((tokens / r.size) * 100) + "%"));
+  for (const p of r.parts) row(p.what, p.tokens);
+  if (ui.ctxLive) row("This answer so far, with what the AI reads and thinks for it", Math.max(0, used - Math.min(r.size, r.used)));
+  row("Free", free);
+  box.replaceChildren(bar, nums, mk("h4", "", "Where it went"), parts);
 }
 
 /// The panel. `start`: "new" or "compact" begins that at once (the user chose it on the note).
@@ -2232,23 +2268,10 @@ function openCtx(start) {
   if (!ui.ctx?.size || !ui.chatId) return;
   const body = $("#ctx-body");
   const r = ui.ctx;
-  const share = ctxShare();
-  const pct = Math.round(share * 100);
   body.replaceChildren();
-  const bar = mk("div", "ctx-bar" + (share >= 0.9 ? " full" : share >= 0.75 ? " warn" : ""));
-  const fill = document.createElement("i");
-  fill.style.width = Math.max(1, pct) + "%";
-  bar.append(fill);
-  const free = Math.max(0, r.size - r.used);
-  const nums = mk("div", "ctx-nums");
-  nums.append(mk("b", "", `${pct}% used`), ` · ${ctxK(r.used)} of ${ctxK(r.size)} tokens · ${ctxK(free)} free` + (r.measured ? "" : " (estimated: the AI has not answered here since)"));
-  body.append(bar, nums);
-
-  body.append(mk("h4", "", "Where it went"));
-  const parts = mk("div", "ctx-parts");
-  for (const p of r.parts) parts.append(mk("span", "", p.what), mk("span", "", ctxK(p.tokens)), mk("span", "", Math.round((p.tokens / r.size) * 100) + "%"));
-  parts.append(mk("span", "", "Free"), mk("span", "", ctxK(free)), mk("span", "", Math.round((free / r.size) * 100) + "%"));
-  body.append(parts);
+  const figures = mk("div", "");
+  figures.id = "ctx-figures";
+  body.append(figures);
   body.append(mk("p", "muted small", "The split is an estimate. Web pages and project files the AI reads while answering also use room, but only during that answer; its thinking is not kept either."));
 
   body.append(mk("h4", "", "Make room"));
@@ -2290,6 +2313,7 @@ function openCtx(start) {
   failed.id = "ctx-failed";
   body.append(more, failed);
   $("#ctx-modal").classList.remove("hidden");
+  ctxFigures();
   ctxButtons();
   $("#ctx-close").focus();
   if (start && !body.querySelector(`.ctx-way button[data-kind="${start}"]`).disabled) makeRoom(start);
