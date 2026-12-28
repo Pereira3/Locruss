@@ -1,8 +1,13 @@
-# Checks the Linux version on real Ubuntu systems (GitHub's own machines), which a Windows PC
+# Checks the Linux version on real Linux systems (GitHub's own machines), which a Windows PC
 # cannot stand in for: stock Ubuntu 24.04 restricts sandboxes in a way WSL does not.
 #
-# It builds Locruss, runs the unit tests, then tries the parts that depend on the system: the
-# file reader's sandbox and the memory limits. It uses no secrets and publishes nothing.
+# "ubuntu" builds Locruss on Ubuntu 22.04 and 24.04, runs the unit tests, then tries the parts
+# that depend on the system: the file reader's sandbox and the memory limits.
+# "distro" takes the released AppImage and the engines Locruss downloads, and looks whether they
+# find their libraries and start on Fedora, Debian and Arch (in containers: the libraries are
+# each distribution's own, the kernel and its sandbox rules are the Ubuntu host's).
+#
+# It uses no secrets and publishes nothing. What it finds is written as notes on the run's page.
 # Run it from GitHub → Actions → "Linux check" → Run workflow; it also runs when the Linux
 # code changes on main.
 name: Linux check
@@ -16,9 +21,11 @@ on:
       - "src-tauri/src/attach.rs"
       - "src-tauri/src/commands.rs"
       - "src-tauri/src/server.rs"
+      - "src-tauri/src/engine.rs"
       - "src-tauri/linux/**"
       - "src-tauri/tauri.linux.conf.json"
       - ".github/workflows/linux-check.yml"
+      - ".github/linux-check.sh"
 
 permissions:
   contents: read
@@ -27,8 +34,12 @@ concurrency:
   group: linux-check-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  check:
+  ubuntu:
     strategy:
       fail-fast: false
       matrix:
@@ -51,30 +62,120 @@ jobs:
 
       - name: What this system allows
         run: |
-          . /etc/os-release && echo "$PRETTY_NAME, kernel $(uname -r)"
-          echo "apparmor: $(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || echo absent)"
-          sysctl kernel.apparmor_restrict_unprivileged_userns 2>&1 || true
-          sysctl kernel.unprivileged_userns_clone 2>&1 || true
-          bwrap --version
-          ls /etc/apparmor.d | grep -i -E "bwrap|unpriv|flatpak" || true
-          echo "a sandbox made by hand:"
-          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true && echo "  allowed" || echo "  refused"
-          echo "user session: XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"
-          systemd-run --user --scope -q true && echo "  systemd-run --user works" || echo "  systemd-run --user does not work"
+          . .github/linux-check.sh
+          {
+            . /etc/os-release && echo "$PRETTY_NAME, kernel $(uname -r), $(ldd --version | head -1)"
+            echo "apparmor: $(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || echo absent)"
+            sysctl kernel.apparmor_restrict_unprivileged_userns 2>&1 || true
+            bwrap --version
+            echo "apparmor profiles: $(ls /etc/apparmor.d 2>/dev/null | grep -i -E 'bwrap|unpriv|flatpak' | tr '\n' ' ')"
+            if out=$(bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true 2>&1); then echo "a sandbox made by hand: allowed"; else echo "a sandbox made by hand: refused: $out"; fi
+            echo "user session: XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"
+            if out=$(systemd-run --user --scope -q true 2>&1); then echo "systemd-run --user: works"; else echo "systemd-run --user: does not work: $out"; fi
+          } 2>&1 | note "${{ matrix.os }}: the system"
 
       - name: Build
-        run: cargo build --locked
+        run: |
+          . .github/linux-check.sh
+          cargo build --locked > build.log 2>&1 || { tail -c 3000 build.log | note "${{ matrix.os }}: the build failed"; exit 1; }
         working-directory: src-tauri
 
       - name: Unit tests
-        run: cargo test --lib --locked
+        run: |
+          . ../.github/linux-check.sh
+          cargo test --lib --locked > test.log 2>&1 || { grep -E "FAILED|panicked|^error|test result" -A6 test.log | note "${{ matrix.os }}: unit tests failed"; exit 1; }
+          grep "test result" test.log | note "${{ matrix.os }}: unit tests"
         working-directory: src-tauri
 
-      # The trials print what happened; they are read in the log, and do not fail the run.
+      # The trials say what happened; they do not fail the run.
       - name: "Trial: the file reader's sandbox"
-        run: cargo test --lib --locked -- --ignored trial_linux_sandbox --nocapture 2>&1 | grep -E "TRIAL|panicked|test result" || true
+        run: |
+          . ../.github/linux-check.sh
+          cargo test --lib --locked -- --ignored trial_linux_sandbox --nocapture 2>&1 | grep -E "TRIAL|panicked|test result" | note "${{ matrix.os }}: the file reader's sandbox" || true
         working-directory: src-tauri
 
       - name: "Trial: memory limits"
-        run: cargo test --lib --locked -- --ignored trial_command_memory trial_memory_cap --nocapture 2>&1 | grep -E "TRIAL|panicked|test result" || true
+        run: |
+          . ../.github/linux-check.sh
+          cargo test --lib --locked -- --ignored trial_command_memory trial_memory_cap --nocapture 2>&1 | grep -E "TRIAL|panicked|test result" | note "${{ matrix.os }}: memory limits" || true
         working-directory: src-tauri
+
+  distro:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Fedora
+            image: fedora:latest
+            setup: dnf install -y -q curl tar gzip unzip jq file findutils procps-ng xorg-x11-server-Xvfb xorg-x11-xauth gtk3 mesa-libGL mesa-dri-drivers vulkan-loader libgomp bubblewrap
+          - name: Debian 12
+            image: debian:12
+            setup: apt-get update -q && apt-get install -y -q curl ca-certificates tar gzip unzip jq file findutils procps xvfb xauth libgtk-3-0 libgl1 libvulkan1 libgomp1 bubblewrap
+          - name: Debian 13
+            image: debian:13
+            setup: apt-get update -q && apt-get install -y -q curl ca-certificates tar gzip unzip jq file findutils procps xvfb xauth libgtk-3-0t64 libgl1 libvulkan1 libgomp1 bubblewrap
+          - name: Arch
+            image: archlinux:latest
+            setup: pacman -Syu --noconfirm --needed curl tar gzip unzip jq file findutils procps-ng xorg-server-xvfb xorg-xauth gtk3 mesa vulkan-icd-loader gcc-libs bubblewrap
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ${{ matrix.image }}
+      # (So that programs inside may make their own sandboxes, as on a desktop.)
+      options: --privileged
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Packages a desktop has
+        run: ${{ matrix.setup }}
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: The released AppImage
+        run: |
+          . .github/linux-check.sh
+          {
+            . /etc/os-release && echo "$PRETTY_NAME, $(ldd --version | head -1)"
+            url=$(latest_asset "$GITHUB_REPOSITORY" '\.AppImage$')
+            echo "file: ${url##*/}"
+            curl -fsSL -o /tmp/app.AppImage "$url" && chmod +x /tmp/app.AppImage
+            cd /tmp && ./app.AppImage --appimage-extract > /dev/null 2>&1 && echo "unpacked"
+            cd /tmp/squashfs-root
+            echo "libraries it does not find on this system:"
+            missing_libs usr/bin "$PWD/usr/lib:$PWD/usr/lib/x86_64-linux-gnu:$PWD/usr/lib64" | sed 's/^/  /' | head -20
+            echo "starting it for 25 seconds:"
+            HOME=/tmp/home timeout 25 xvfb-run -a ./AppRun > /tmp/app.log 2>&1; code=$?
+            if [ "$code" = 124 ]; then echo "  still running after 25 seconds: it starts"; else echo "  it ended by itself with code $code"; fi
+            echo "what it said:"; tail -c 900 /tmp/app.log | sed 's/^/  /'
+            echo "its data folder: $(ls /tmp/home/.local/share 2>/dev/null | tr '\n' ' ')"
+          } 2>&1 | note "${{ matrix.name }}: the AppImage"
+
+      - name: The engines Locruss downloads
+        run: |
+          . .github/linux-check.sh
+          try() { # name, owner/repo, file name pattern, program
+            echo "$1:"
+            local url; url=$(latest_asset "$2" "$3")
+            [ -n "$url" ] || { echo "  no release file matches"; return; }
+            echo "  file: ${url##*/}"
+            rm -rf /tmp/engine && mkdir -p /tmp/engine && cd /tmp/engine
+            curl -fsSL -o engine.pkg "$url"
+            case "$url" in *.zip) unzip -q engine.pkg ;; *) tar -xzf engine.pkg ;; esac
+            local exe; exe=$(find . -type f -name "$4" | head -1)
+            [ -n "$exe" ] || { echo "  no program named $4 inside: $(find . -maxdepth 2 | head -8 | tr '\n' ' ')"; return; }
+            chmod +x "$exe"
+            local dir; dir=$(cd "$(dirname "$exe")" && pwd)
+            local missing; missing=$(missing_libs "$dir")
+            if [ -n "$missing" ]; then echo "  libraries missing:"; echo "$missing" | sed 's/^/    /' | head -12; else echo "  libraries: all found"; fi
+            if out=$(cd "$dir" && LD_LIBRARY_PATH="$dir" timeout 60 "./$(basename "$exe")" $5 2>&1); then echo "  runs: $(echo "$out" | grep -v '^$' | head -2 | tr '\n' ' ' | cut -c1-160)"; else echo "  does not run: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; fi
+          }
+          {
+            try "chat engine (processor)" ggml-org/llama.cpp '^llama-b\d+-bin-ubuntu-x64\.tar\.gz$' llama-server --version
+            try "chat engine (Vulkan)" ggml-org/llama.cpp '^llama-b\d+-bin-ubuntu-vulkan-x64\.tar\.gz$' llama-server --version
+            try "image engine (processor)" leejet/stable-diffusion.cpp '^sd-master-[0-9a-f]+-bin-Linux-Ubuntu-[\d.]+-x86_64\.zip$' 'sd*' --help
+            try "image engine (Vulkan)" leejet/stable-diffusion.cpp '^sd-master-[0-9a-f]+-bin-Linux-Ubuntu-[\d.]+-x86_64-vulkan\.zip$' 'sd*' --help
+          } 2>&1 | note "${{ matrix.name }}: the engines"
