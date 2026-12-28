@@ -808,12 +808,36 @@ pub(crate) fn probe(exe: &Path) -> Result<Vec<String>> {
     if !out.status.success() {
         let tail: Vec<&str> = text.lines().rev().take(5).collect();
         bail!(
-            "the engine failed to start on this PC (exit {}): {}",
+            "the engine failed to start on this PC (exit {}): {}{}",
             out.status,
-            tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+            tail.into_iter().rev().collect::<Vec<_>>().join(" | "),
+            what_linux_lacks(&text).map(|w| format!(". {w}")).unwrap_or_default()
         );
     }
     devices_in(&text)
+}
+
+/// What a Linux system lacks when an engine does not start on it, in plain words and with what
+/// to do, from what the system's loader said. The engines are built on Ubuntu: other systems
+/// may have a newer or an older set of libraries. None when the words say nothing of the kind.
+pub(crate) fn what_linux_lacks(said: &str) -> Option<String> {
+    if said.contains("GLIBC_") || said.contains("GLIBCXX_") || said.contains("CXXABI_") {
+        return Some("This system is older than the one the engine was built for: it needs Ubuntu 24.04, Debian 13, or another system at least that recent".into());
+    }
+    let after = said.split("error while loading shared libraries: ").nth(1)?;
+    let library = after.split(':').next()?.trim();
+    if library.is_empty() || library.len() > 80 {
+        return None;
+    }
+    Some(if library.starts_with("libssl.so.3") || library.starts_with("libcrypto.so.3") {
+        format!("This system no longer has the library the engine needs ({library}, OpenSSL 3). Install it, then install the engine again: on Fedora `sudo dnf install openssl3-libs`, on Arch `sudo pacman -S openssl-3`")
+    } else if library.starts_with("libvulkan") {
+        format!("This system lacks the library the engine needs ({library}). Install the Vulkan loader (the package is named libvulkan1, vulkan-loader or vulkan-icd-loader), or choose the engine for the processor")
+    } else if library.starts_with("libgomp") {
+        format!("This system lacks the library the engine needs ({library}). Install it (the package is named libgomp1 or libgomp), then install the engine again")
+    } else {
+        format!("This system lacks a library the engine needs ({library}). Install the package that has it, then install the engine again")
+    })
 }
 
 /// The graphics devices in what an engine prints for `--list-devices`.
@@ -888,6 +912,17 @@ mod file_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_library_on_linux_is_named_with_what_to_do() {
+        let ssl = what_linux_lacks("./llama-server: error while loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory").unwrap();
+        assert!(ssl.contains("libssl.so.3") && ssl.contains("openssl3-libs") && ssl.contains("openssl-3"), "{ssl}");
+        let old = what_linux_lacks("./sd-cli: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by /tmp/engine/libstable-diffusion.so)").unwrap();
+        assert!(old.contains("Ubuntu 24.04") && old.contains("Debian 13"), "{old}");
+        assert!(what_linux_lacks("error while loading shared libraries: libvulkan.so.1: cannot open").unwrap().contains("Vulkan loader"));
+        assert!(what_linux_lacks("error while loading shared libraries: libfoo.so.2: cannot open").unwrap().contains("libfoo.so.2"));
+        assert!(what_linux_lacks("ggml_vulkan: no devices found").is_none() && what_linux_lacks("error while loading shared libraries: ").is_none());
+    }
 
     #[test]
     fn linux_builds_match_release_names() {

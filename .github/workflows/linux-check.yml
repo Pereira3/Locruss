@@ -96,8 +96,7 @@ jobs:
         working-directory: src-tauri
 
       # Where the system restricts sandboxes by profile (Ubuntu 24.04): what the .deb does on
-      # installing is done here by hand, and the same profile, named for the test program, must
-      # make the trial above work.
+      # installing is done here by hand, and must make the trial above work.
       - name: "Trial: the sandbox with Locruss's profile"
         if: matrix.os != 'ubuntu-22.04'
         run: |
@@ -106,23 +105,12 @@ jobs:
             sudo install -D -m 644 linux/apparmor-profile /usr/share/locruss/apparmor/locruss
             sudo sh linux/postinst.sh configure; echo "after installing: code $?, profile file: $(ls /etc/apparmor.d/locruss 2>&1)"
             echo "loaded: $(sudo aa-status 2>/dev/null | grep -E '^\s+locruss$' | tr -d ' ' || true)"
-            sed -e "s#profile locruss /usr/bin/locruss#profile locruss-check $PWD/target/debug/deps/locruss-*#" -e "s#<local/locruss>#<local/locruss-check>#" linux/apparmor-profile | sudo tee /etc/apparmor.d/locruss-check > /dev/null
-            sudo apparmor_parser --replace /etc/apparmor.d/locruss-check; echo "the same profile for the test program: code $?"
-            cargo test --lib --locked -- --ignored trial_linux_sandbox --nocapture 2>&1 | grep -E "TRIAL|panicked|test result"
-            # Which form of profile reaches the sandbox maker that the program starts.
-            sudo mkdir -p /opt/probe
-            for v in a b c; do
-              sudo cp /usr/bin/bash /opt/probe/locruss-probe-$v
-              case $v in
-                a) flags="flags=(unconfined)"; extra="" ;;
-                b) flags="flags=(default_allow)"; extra="" ;;
-                c) flags="flags=(unconfined)"; extra="/usr/bin/bwrap ix," ;;
-              esac
-              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile locruss-probe-%s /opt/probe/locruss-probe-%s %s {\n  userns,\n  %s\n}\n' $v $v "$flags" "$extra" | sudo tee /etc/apparmor.d/locruss-probe-$v > /dev/null
-              sudo apparmor_parser --replace /etc/apparmor.d/locruss-probe-$v 2>&1 | head -2
-              echo "form $v ($flags $extra): $(/opt/probe/locruss-probe-$v -c 'read -r l < /proc/self/attr/current; echo "itself: $l | what it starts: $(cat /proc/self/attr/current) | sandbox: $(bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true 2>&1 && echo allowed)"' 2>&1)"
-            done
-            echo "the test program's own profile: $(sudo aa-status 2>/dev/null | grep -c locruss-check) loaded"
+            # The test program stands where the .deb puts Locruss, so that the profile as it is
+            # shipped applies to it.
+            test_exe=$(find target/debug/deps -maxdepth 1 -type f -name "locruss-*" -executable -printf "%T@ %p\n" | sort -rn | head -1 | cut -d" " -f2)
+            sudo cp "$test_exe" /usr/bin/locruss
+            /usr/bin/locruss --ignored trial_linux_sandbox --nocapture 2>&1 | grep -E "TRIAL|panicked|test result"
+            sudo rm -f /usr/bin/locruss
             sudo sh linux/postrm.sh remove; echo "after removing: code $?, profile file: $(ls /etc/apparmor.d/locruss 2>&1 | tail -c 40), loaded: $(sudo aa-status 2>/dev/null | grep -c -E '^\s+locruss$')"
           } 2>&1 | note "${{ matrix.os }}: the sandbox with the profile"
         working-directory: src-tauri
