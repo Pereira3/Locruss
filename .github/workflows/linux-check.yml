@@ -1,0 +1,80 @@
+# Checks the Linux version on real Ubuntu systems (GitHub's own machines), which a Windows PC
+# cannot stand in for: stock Ubuntu 24.04 restricts sandboxes in a way WSL does not.
+#
+# It builds Locruss, runs the unit tests, then tries the parts that depend on the system: the
+# file reader's sandbox and the memory limits. It uses no secrets and publishes nothing.
+# Run it from GitHub → Actions → "Linux check" → Run workflow; it also runs when the Linux
+# code changes on main.
+name: Linux check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/src/linux.rs"
+      - "src-tauri/src/attach.rs"
+      - "src-tauri/src/commands.rs"
+      - "src-tauri/src/server.rs"
+      - "src-tauri/linux/**"
+      - "src-tauri/tauri.linux.conf.json"
+      - ".github/workflows/linux-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev bubblewrap
+
+      - name: What this system allows
+        run: |
+          . /etc/os-release && echo "$PRETTY_NAME, kernel $(uname -r)"
+          echo "apparmor: $(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || echo absent)"
+          sysctl kernel.apparmor_restrict_unprivileged_userns 2>&1 || true
+          sysctl kernel.unprivileged_userns_clone 2>&1 || true
+          bwrap --version
+          ls /etc/apparmor.d | grep -i -E "bwrap|unpriv|flatpak" || true
+          echo "a sandbox made by hand:"
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true && echo "  allowed" || echo "  refused"
+          echo "user session: XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"
+          systemd-run --user --scope -q true && echo "  systemd-run --user works" || echo "  systemd-run --user does not work"
+
+      - name: Build
+        run: cargo build --locked
+        working-directory: src-tauri
+
+      - name: Unit tests
+        run: cargo test --lib --locked
+        working-directory: src-tauri
+
+      # The trials print what happened; they are read in the log, and do not fail the run.
+      - name: "Trial: the file reader's sandbox"
+        run: cargo test --lib --locked -- --ignored trial_linux_sandbox --nocapture 2>&1 | grep -E "TRIAL|panicked|test result" || true
+        working-directory: src-tauri
+
+      - name: "Trial: memory limits"
+        run: cargo test --lib --locked -- --ignored trial_command_memory trial_memory_cap --nocapture 2>&1 | grep -E "TRIAL|panicked|test result" || true
+        working-directory: src-tauri
