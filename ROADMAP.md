@@ -11,7 +11,6 @@ What is still to do, **most important first**. Finished work, and the decisions 
 | 2 | Security: residual risks | Documented |
 | 3 | **Coding coworker**: agent mode for a project folder (phase 5) | Steps 1 to 3 built |
 | 4 | Other platforms: **Linux first**, then Android | Linux: a first version runs, with its sandbox, memory limits and self-update (see section 4) |
-| 5 | MCP tools: local files, other apps (phase 4b) | Lowest priority |
 
 ---
 
@@ -193,24 +192,3 @@ Built and tried in **Ubuntu 24.04 under WSL** on the development PC, as an ordin
 - **Suggested order:** text chat with small models → reading images → image creation as an option
   for high-end phones.
 - The figures above are estimates from published tests, not measured with Locruss.
-
-## 5. MCP tools (phase 4b) — lowest priority
-- **What:** connect Locruss to local tools and other apps through MCP servers (small separate programs that offer
-  the AI "tools": files in a folder, Git, notes, calendars, databases…), instead of building every ability in.
-- **When (decided 2026-12-22, replacing "shortly before other platforms" of 2026-12-09):** lowest priority,
-  after the work on other platforms (section 4).
-- **Condition: security and privacy come first.** It is only added if these hold:
-  - Nothing is connected by default. Each server is added by the user, who sees what program will run and what it
-    may reach (which folder, which account).
-  - Least privilege per server: only the folders and tools the user allowed; a sandbox where Windows allows it
-    (as for the attachment reader); no access to Locruss's own data folder.
-  - Approval before anything that changes data or leaves the PC (write, delete, send), shown in plain words; reading
-    can be allowed per server.
-  - Clear privacy labelling: a server that goes online is marked as such, and the "everything stays on this PC"
-    statement says exactly what a connected server changes.
-  - What a tool returns is untrusted text, treated like a web page (the prompt-injection defences in
-    `untrusted.rs`): it can't give the AI instructions or trigger other tools on its own.
-  - No server is downloaded or updated by Locruss without the user asking; pinned versions.
-  - An independent security review before release.
-- Builds on the coding coworker's permission and approval screens and on the web-search tool loop (`chats.rs`).
-- Caveat: local models choose tools and arguments less reliably than large cloud models; few tools at a time.
