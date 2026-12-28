@@ -137,10 +137,14 @@ function md(text) {
     use.textContent = "Use as message";
     use.title = "Put this text in the message box. You can change it before sending.";
     use.onclick = () => useAsMessage(text());
-    const bar = document.createElement("span");
+    // In a bar of their own above the code: over it they hid the text, and moved with it when it was scrolled.
+    const bar = document.createElement("div");
     bar.className = "code-buttons";
     bar.append(use, b);
-    pre.appendChild(bar);
+    const block = document.createElement("div");
+    block.className = "code-block";
+    pre.replaceWith(block);
+    block.append(bar, pre);
   });
   return div;
 }

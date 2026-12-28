@@ -209,7 +209,9 @@ main { flex: 1; min-height: 0; display: flex; }
 .md table { border-collapse: collapse; }
 .md th, .md td { border: 1px solid var(--border); padding: 4px 8px; }
 .md a { color: var(--link); }
-.code-buttons { position: absolute; top: 6px; right: 6px; display: flex; gap: 6px; }
+.code-block { margin: 1em 0; border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); overflow: hidden; }
+.code-block pre { margin: 0; border: 0; border-radius: 0; }
+.code-buttons { display: flex; justify-content: flex-end; gap: 6px; padding: 5px 6px; border-bottom: 1px solid var(--border); }
 .code-buttons .btn { font-size: 11px; }
 .msg-meta { margin-top: 8px; color: var(--muted); font-size: 11px; }
 details.reasoning { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
