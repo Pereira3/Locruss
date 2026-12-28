@@ -80,6 +80,18 @@ because it records the design and security decisions behind each feature. Newest
   the engines find their libraries and start on Fedora, Debian 12 and 13, and Arch. Ubuntu in WSL cannot show
   what stock Ubuntu 24.04 does to sandboxes (the kernel part that restricts them is off there). No secrets,
   nothing published; results are notes on the run's page.
+- **What the first runs showed, and what was done:**
+  - Stock Ubuntu 24.04 refuses the sandbox (`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`):
+    the `.deb` now carries an AppArmor profile for `/usr/bin/locruss` that allows making sandboxes and
+    restricts nothing (`src-tauri/linux/`). It is put in `/etc/apparmor.d` on installing only where the system
+    can read such a profile, and taken away on removing (not on updating). The check showed that the sandbox
+    tool Locruss starts comes under the same profile. An AppImage has no fixed path a profile could name.
+  - Ubuntu 22.04's older `systemctl` did not know the option first used to end a command's group: the option
+    was not needed and is gone.
+  - Fedora and Arch have moved to OpenSSL 4; the chat engine (built on Ubuntu) needs OpenSSL 3. Debian 12 is
+    too old for the image engine. An engine that does not start now says which library is missing and what to
+    install (`what_linux_lacks`), instead of only the loader's words.
+  - The released 0.3.0 AppImage starts on Fedora, Debian 13 and Arch.
 
 ## 0.3.0 (2026-12-16 to 2026-12-22)
 

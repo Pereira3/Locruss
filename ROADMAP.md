@@ -122,7 +122,7 @@ llama.cpp b13604: what is new there is off unless asked for, and Locruss asks fo
   every change.
 
 ## 4. Other platforms — Linux next
-Locruss is released for Windows only; a first Linux version runs (below). Tauri (the app framework) supports
+Locruss is released for Windows and, as a first version, for Linux (below). Tauri (the app framework) supports
 Linux and Android, so the interface and most of the Rust code carry over; the work is in the
 Windows-specific parts:
 
@@ -134,8 +134,12 @@ Windows-specific parts:
 | ACLs (`paths.rs`) | Locks a data folder outside the profile to the user | `chmod 700` and ownership checks |
 | NSIS installer + updater | Installs and updates | Linux: an AppImage that updates itself, and a .deb |
 
-### Linux — a first version runs (2026-12-22)
-Built and tried in **Ubuntu 24.04 under WSL** on the development PC, as an ordinary user.
+### Linux — a first version is released (0.3.0, 2026-12-22)
+Built and tried in **Ubuntu 24.04 under WSL** on the development PC, as an ordinary user, and by the
+**"Linux check"** on GitHub's machines (`.github/workflows/linux-check.yml`): Locruss is built and its unit
+tests, sandbox and memory limits tried on real Ubuntu 22.04 and 24.04; the released AppImage and the engines
+are started on Fedora, Debian 12 and 13, and Arch (in containers: each system's own libraries, not its own
+sandbox rules). Not tried by any machine: a real desktop session, real graphics cards.
 
 - **What works there:** the app builds and starts; the first-run screen and the data folder (private to the user,
   `~/.local/share/LocrussData`); hardware shown; the chat engine (llama.cpp, CPU and Vulkan builds) and the image
@@ -146,7 +150,10 @@ Built and tried in **Ubuntu 24.04 under WSL** on the development PC, as an ordin
   reader and both engines run with no network, none of the user's files, a read-only system and a reduced
   environment, as on Windows. The chat engine listens on a socket file inside its sandbox, and Locruss passes
   connections on from a port of its own. It needs the `bubblewrap` package and a system that lets ordinary
-  programs make such a sandbox (Ubuntu on a PC of its own restricts this by default and may need a setting).
+  programs make such a sandbox. **Ubuntu 24.04 and later** allow that only to programs with a profile: the
+  `.deb` installs one for Locruss (it allows making sandboxes and restricts nothing), so there the `.deb` is
+  the package to use; the AppImage, which has no fixed place a profile could name, runs without the sandbox
+  there unless the user lifts the system's setting.
   Locruss tries it once: where the engine can't run in it, or would lose its graphics card in it, the user is
   asked before it runs without one; where the file reader can't, PDF, Office and image files are refused with
   the reason (text files still work).
@@ -164,10 +171,15 @@ Built and tried in **Ubuntu 24.04 under WSL** on the development PC, as an ordin
     the Vulkan build.
   - A graphics card's memory is only known for AMD cards (from the driver) and NVIDIA cards (from `nvidia-smi`);
     otherwise models are sized by the PC's memory.
-  - A program that a command starts and that leaves the command's group on purpose is not ended with it; if
-    Locruss crashes (not: closes), the command is ended but not what it had started.
-  - The engines are built for Ubuntu (chat: 22.04 or later; images: 24.04 or later). On a system with older
-    libraries the engine's test at install fails with the reason.
+  - If Locruss crashes (not: closes), a running command is ended but not what it had started. Where the
+    system has no user session of systemd, a program that a command leaves running in a session of its own
+    is not ended with it either.
+  - The engines are built for Ubuntu (chat: 22.04 or later; images: 24.04 or later). Seen in the Linux check:
+    on **Debian 12** the image engine does not run (its system libraries are too old); on **Fedora and Arch**
+    the chat engine needs the OpenSSL 3 library those systems no longer install by default (`openssl3-libs`,
+    `openssl-3`). In both cases the engine's test at install says so, with what to install.
+  - The AppImage needs the libraries any Linux desktop has (GTK, EGL, GBM); there is no package for Fedora
+    (`.rpm`) or Arch.
 
 ### Android phones — researched 2026-12-06
 - **Wanted:** the maintainer wants to run Locruss on an Android phone.

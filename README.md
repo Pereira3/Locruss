@@ -18,8 +18,11 @@ does. Locruss runs on your own PC and its core is written in Rust. Until version
 
 ### Requirements
 
-- Windows 10 or 11, 64-bit. No administrator rights needed. (A first Linux version can be built from the source,
-  with limits: see "Building on Linux" below.)
+- Windows 10 or 11, 64-bit. No administrator rights needed.
+- Or Linux, 64-bit (a first version, with limits): Ubuntu 22.04 or later, Debian 13, Fedora, Arch or a system
+  as recent. On Ubuntu and Debian install the `.deb` (on Ubuntu 24.04 and later it is what lets Locruss use
+  its sandbox); elsewhere run the `.AppImage`. Install the `bubblewrap` package too. See "Building on Linux"
+  below and [ROADMAP.md](ROADMAP.md) section 4.
 - At least 16 GB of RAM recommended (8 GB works with the smallest model).
 - Free disk space for the model you choose: 3–20 GB (about 7 GB more if you also want to create images).
 - Internet only during setup (to download the AI engine and a model). After that Locruss works offline.
@@ -423,7 +426,8 @@ See [ROADMAP.md](ROADMAP.md) for what's next and [docs/HISTORY.md](docs/HISTORY.
 
 ### Building
 
-**Building on Linux** (first version, tried in Ubuntu 24.04 under WSL only): install Rust, Node.js and Tauri's
+**Building on Linux** (first version; tried in Ubuntu 24.04 under WSL and by the "Linux check" workflow on
+GitHub's Ubuntu 22.04 and 24.04 machines): install Rust, Node.js and Tauri's
 [Linux packages](https://tauri.app/start/prerequisites/#linux) (on Ubuntu: `build-essential libwebkit2gtk-4.1-dev
 libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`), then `npm install` and `npm run dev`, or
 `npx tauri build --bundles deb` for a `.deb` in `src-tauri/target/release/bundle/deb/` (the AppImage, which
