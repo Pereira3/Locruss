@@ -1,0 +1,14 @@
+# Locruss: lets it make the sandboxes it runs its file reader and the AI engines in.
+#
+# Ubuntu 24.04 and later let a program make a sandbox (an unprivileged user namespace) only when
+# a profile says it may. This profile says so for Locruss and restricts nothing: in every other
+# respect Locruss runs as it would without a profile.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile locruss /usr/bin/locruss flags=(unconfined) {
+  userns,
+
+  include if exists <local/locruss>
+}

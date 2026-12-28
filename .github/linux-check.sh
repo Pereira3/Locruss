@@ -15,9 +15,10 @@ note() {
 }
 
 # latest_asset owner/repo 'regex': the download address of the newest release file with that name.
+# (Among the last ten releases, as Locruss does: the newest may still be receiving its files.)
 latest_asset() {
-  curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" "https://api.github.com/repos/$1/releases/latest" \
-    | jq -r --arg re "$2" '[.assets[] | select(.name | test($re))][0].browser_download_url // empty'
+  curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" "https://api.github.com/repos/$1/releases?per_page=10" \
+    | jq -r --arg re "$2" '[.[] | select(.draft | not) | .assets[] | select(.name | test($re))][0].browser_download_url // empty'
 }
 
 # missing_libs folder: the libraries the programs and libraries in a folder need and this system lacks.
