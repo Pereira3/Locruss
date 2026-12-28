@@ -21,13 +21,14 @@ because it records the design and security decisions behind each feature. Newest
   note above the message box (0.3.0) went unseen.
 - **A button beside the microphone** shows the share of the model's context the chat uses (a ring and a
   percentage; amber from 75%, red from 90%). It opens a panel: used, free, **where it went** (Locruss's
-  instructions, the summary, your messages, attached documents and images, the answers), how the context works,
-  and the two ways to make room. The total is the engine's own count when it has answered; the split is an
+  instructions, the summary, your messages, attached documents and images, the answers) and the two ways to make
+  room. How the context works is explained in the Guide, which the panel and the note link to. The total is the engine's own count when it has answered; the split is an
   estimate from lengths, brought in line with that count.
 - **The note from 75%** is now a box with the explanation and buttons (Continue in a new chat, Compact this
   chat, How does this work?, Not now). Closed, it returns at 90% and after the next answer.
 - **Continue in a new chat:** the loaded model writes a summary (what the user wants, facts and decisions, what
-  was done, what is open), shown as it is written. A new chat, named "… (continued)", starts from it and keeps the
+  was done, what is open). It is not shown while it is written: a spinner beside the button, with Stop, and then
+  the new chat opens (the same for compacting). A new chat, named "… (continued)", starts from it and keeps the
   coding mode and project folder; the old chat is untouched. Attachments are not carried over.
 - **Compact this chat:** the same summary takes the place of the earlier messages in what the model is sent
   (`Chat.summary`, with the number of messages it stands for). The last question and answer stay as they are,

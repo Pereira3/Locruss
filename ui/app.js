@@ -2211,7 +2211,7 @@ function renderCtx() {
   compact.onclick = () => openCtx("compact");
   const how = mk("button", "btn small", "How does this work?");
   how.type = "button";
-  how.onclick = () => openCtx();
+  how.onclick = showCtxGuide;
   const later = mk("button", "btn small", "Not now");
   later.type = "button";
   later.title = level === 2 ? "Hide this note" : "Hide this note (it returns when the chat is almost full)";
@@ -2244,10 +2244,6 @@ function openCtx(start) {
   body.append(parts);
   body.append(mk("p", "muted small", "The split is an estimate. Web pages and project files the AI reads while answering also use room, but only during that answer; its thinking is not kept either."));
 
-  body.append(mk("h4", "", "How it works"));
-  body.append(mk("p", "", "The AI has no memory of its own. With every message, Locruss sends it the whole chat again, and a model can only keep a fixed amount in view at once: its context, counted in tokens (a token is about three quarters of a word). When the context is full, the AI cannot answer in this chat any more."));
-  body.append(mk("p", "", `Locruss does not start an answer there is no room for (it keeps about ${ctxK(r.answerRoom)} tokens free for one), so an answer does not stop halfway: you are told first, and your message stays in the box.`));
-
   body.append(mk("h4", "", "Make room"));
   const ready = ui.status.phase === "ready";
   const way = (title, what, steps, label, kind, primary) => {
@@ -2259,7 +2255,9 @@ function openCtx(start) {
     b.type = "button";
     b.dataset.kind = kind;
     b.onclick = () => makeRoom(kind);
-    box.append(ol, b);
+    const row = mk("div", "ctx-go");
+    row.append(b);
+    box.append(ol, row);
     return box;
   };
   body.append(
@@ -2276,10 +2274,14 @@ function openCtx(start) {
   );
   if (!ready) body.append(mk("p", "muted small", "The AI is not running: start it first (the button at the top), since it writes the summary."));
   else if (!r.canCompact) body.append(mk("p", "muted small", "This chat has no new messages to compact yet."));
-  body.append(mk("p", "muted small", "A third way: a larger context size in Settings (it uses more memory, and applies the next time the AI starts). Writing a summary takes up to a minute, and Stop ends it without changing anything."));
-  const live = mk("div", "ctx-live hidden");
-  live.id = "ctx-live";
-  body.append(live);
+  const more = mk("p", "muted small", "A third way: a larger context size in Settings (it uses more memory, and applies the next time the AI starts). ");
+  const guide = mk("button", "link-btn", "How the context works");
+  guide.type = "button";
+  guide.onclick = () => { closeCtx(); showCtxGuide(); };
+  more.append(guide);
+  const failed = mk("p", "ctx-failed hidden");
+  failed.id = "ctx-failed";
+  body.append(more, failed);
   $("#ctx-modal").classList.remove("hidden");
   ctxButtons();
   $("#ctx-close").focus();
@@ -2293,31 +2295,32 @@ function ctxButtons() {
 }
 
 const closeCtx = () => $("#ctx-modal").classList.add("hidden");
+/// The Guide's part about the context.
+function showCtxGuide() {
+  switchView("help");
+  $("#guide-context").scrollIntoView({ block: "start" });
+}
 $("#ctx-btn").onclick = () => openCtx();
 $("#ctx-close").onclick = closeCtx;
 $("#ctx-modal").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeCtx(); });
 $("#ctx-modal").addEventListener("keydown", (e) => { if (e.key === "Escape") closeCtx(); });
 
-/// Has the AI write the summary, then compacts the chat or opens the new one.
+/// Has the AI write the summary, then compacts the chat or opens the new one. What it writes is
+/// not shown on the way: a spinner beside the button, and then the chat itself.
 async function makeRoom(kind) {
   if (ui.generating || !ui.chatId) return;
   const chatId = ui.chatId;
-  const live = $("#ctx-live");
-  live.classList.remove("hidden");
-  live.replaceChildren();
-  const status = mk("b", "", "The AI is reading the chat… ");
-  const stop = mk("button", "btn small", "Stop");
+  const failed = $("#ctx-failed");
+  failed.classList.add("hidden");
+  const row = document.querySelector(`#ctx-body .ctx-way button[data-kind="${kind}"]`).parentElement;
+  const busy = mk("span", "ctx-busy");
+  const stop = mk("button", "link-btn", "Stop");
   stop.type = "button";
   stop.onclick = () => invoke("stop_generation");
-  const text = mk("div", "", "");
-  live.append(status, stop, text);
-  live.scrollIntoView({ block: "nearest" });
+  busy.append(mk("span", "spinner"), mk("span", "", kind === "new" ? "Preparing the new chat… this can take up to a minute." : "Compacting… this can take up to a minute."), stop);
+  row.append(busy);
   const channel = new Channel();
-  let thinking = false;
-  channel.onmessage = (ev) => {
-    if (ev.kind === "token") { status.textContent = "Writing the summary… "; text.textContent += ev.text; live.scrollTop = live.scrollHeight; }
-    else if (ev.kind === "reasoning" && !thinking) { thinking = true; status.textContent = "The AI is thinking about the summary… "; }
-  };
+  channel.onmessage = () => {};
   setGenerating(true);
   try {
     const id = await invoke("make_room", { chatId, newChat: kind === "new", onEvent: channel });
@@ -2327,14 +2330,17 @@ async function makeRoom(kind) {
     await loadChats();
     // (Another chat opened meanwhile stays open; the new or compacted one is in the list.)
     if (ui.chatId === chatId) await showChat(id);
-    toast(kind === "new" ? "A new chat continues from the summary. The earlier chat is still in the list." : "This chat was compacted: the AI now works from a summary of its earlier part.");
+    else toast(kind === "new" ? "The new chat that continues the earlier one is in the list." : "The chat was compacted.");
   } catch (err) {
     setGenerating(false);
     const why = String(err);
     const said = why === "stopped" ? "Stopped: nothing was changed." : "The summary could not be written: " + why;
-    live.replaceChildren(mk("b", "", said));
+    failed.textContent = said;
+    failed.classList.remove("hidden");
     // (The panel was closed meanwhile: said where it is seen.)
     if ($("#ctx-modal").classList.contains("hidden") && why !== "stopped") hint(said, true);
+  } finally {
+    busy.remove();
   }
 }
 

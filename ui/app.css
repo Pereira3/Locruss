@@ -632,8 +632,10 @@ body:has(.preview-banner) .screen, body:has(.preview-banner) #app { height: calc
 .ctx-way { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-top: 8px; }
 .ctx-way b { display: block; margin-bottom: 2px; }
 .ctx-way ol { margin: 6px 0 8px; padding-left: 20px; font-size: 13px; color: var(--muted); }
-.ctx-live { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 13px; white-space: pre-wrap;
-  overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.ctx-go { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ctx-busy { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.ctx-busy .spinner { width: 15px; height: 15px; }
+.ctx-failed { color: var(--bad); overflow-wrap: anywhere; }
 .summary-card { margin: 14px auto; max-width: 820px; padding: 10px 14px; border: 1px dashed var(--border); border-radius: 10px; font-size: 13px; color: var(--muted); }
 .summary-card summary { cursor: pointer; color: var(--link); margin-top: 4px; }
 .summary-card .sum-text { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }

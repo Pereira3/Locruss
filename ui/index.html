@@ -209,13 +209,17 @@
               the AI writes is ever sent or run on its own.</p>
             <p class="muted small">While an answer arrives the chat follows it; scroll up to stop following, and use the
               ↓ button to return. Tips and errors about the message bar appear right above it, other messages in the top right corner; errors stay until you close them.</p>
-            <p><b>How full a chat is:</b> the AI has no memory of its own. With every message Locruss sends it the whole chat
-              again, and a model can only keep a fixed amount in view (its <i>context</i>). The small <b>%</b> button beside
-              the microphone shows how much of it this chat uses; click it to see where it went. When a chat is about three
-              quarters full, a note above the message box offers two ways on: <b>Continue in a new chat</b> (the AI writes a
-              summary and a new chat starts from it; this one stays as it is) or <b>Compact this chat</b> (the summary takes
-              the place of the older messages for the AI; you still see them all). Locruss does not start an answer there is
-              no room for, so an answer does not stop halfway: it tells you first, and your message stays in the box.</p>
+            <p id="guide-context"><b>How full a chat is:</b> the AI has no memory of its own. With every message, Locruss sends it the
+              whole chat again, and a model can only keep a fixed amount in view at once: its <i>context</i>, counted in tokens
+              (a token is about three quarters of a word). Everything in the chat counts: your messages, the answers, attached
+              files. When the context is full, the AI cannot answer in that chat any more.</p>
+            <p>The small <b>%</b> button beside the microphone shows how much of the context this chat uses; click it to see
+              where it went. When a chat is about three quarters full, a note above the message box offers two ways on:
+              <b>Continue in a new chat</b> (the AI writes a summary and a new chat starts from it; this one stays as it is)
+              or <b>Compact this chat</b> (the summary takes the place of the older messages for the AI; you still see them
+              all). A larger context size in Settings is a third way; it uses more memory.</p>
+            <p>Locruss does not start an answer there is no room for (it keeps part of the context free for one), so an
+              answer does not stop halfway: you are told first, and your message stays in the box.</p>
             <p><b>Dictation:</b> set it up once in Setup → AI engines → Speech engine, then click the microphone in the message box, speak, and click it again.
               The text appears in the message box so you can check it before sending. Your voice never leaves this PC and the
               recording is not kept. The first time you are asked to allow the microphone; “Forget microphone permission” in that
