@@ -69,6 +69,18 @@ because it records the design and security decisions behind each feature. Newest
     taken from the engine's own count for the chat, the oldest messages are left out when even shortened ones
     do not fit, and a failed attempt is tried once more with half.
 
+### Linux: a command's background programs end with it; a check on real systems (2026-12-28)
+- **A program an approved command leaves running in the background** (in a session of its own, so outside the
+  command's process group) is now ended with the command, on Stop, at the time limit and when Locruss closes:
+  the system group that carries the memory limit is given a name, and all of it is ended by that name. Where
+  the system applies no such group (no systemd user session), it is as before. Tried in Ubuntu: a program
+  started that way was gone after the command; the memory limit still works.
+- **"Linux check"** (`.github/workflows/linux-check.yml`): GitHub's machines build and test Locruss on Ubuntu
+  22.04 and 24.04 and try the sandbox and the memory limits there, and look whether the released AppImage and
+  the engines find their libraries and start on Fedora, Debian 12 and 13, and Arch. Ubuntu in WSL cannot show
+  what stock Ubuntu 24.04 does to sandboxes (the kernel part that restricts them is off there). No secrets,
+  nothing published; results are notes on the run's page.
+
 ## 0.3.0 (2026-12-16 to 2026-12-22)
 
 ### Linux: the engines' sandbox, memory limits and self-update; small fixes (2026-12-22)

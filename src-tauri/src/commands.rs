@@ -606,26 +606,40 @@ fn resume(pid: u32) -> Result<()> {
 
 /// The groups of the commands running now (Linux), ended when Locruss closes.
 #[cfg(not(windows))]
-static GROUPS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+static GROUPS: Mutex<Vec<(i32, Option<String>)>> = Mutex::new(Vec::new());
+
+/// Ends a command's programs: its process group, and where the system keeps them in a named
+/// group of its own (Linux, with the memory limit), everything in that too.
+#[cfg(not(windows))]
+fn end_programs(group: i32, named: Option<&str>) {
+    unsafe {
+        libc::kill(-group, libc::SIGKILL);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(name) = named {
+        crate::linux::end_group(name);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = named;
+}
 
 /// Ends every command that is still running, with what it started. Called when Locruss closes.
 /// (If Locruss crashes instead, the system ends the command itself, but not what it started.)
 #[cfg(not(windows))]
 pub fn end_all() {
-    if let Ok(mut groups) = GROUPS.lock() {
-        for group in groups.drain(..) {
-            unsafe {
-                libc::kill(-group, libc::SIGKILL);
-            }
-        }
+    let running: Vec<(i32, Option<String>)> = GROUPS.lock().map(|mut g| g.drain(..).collect()).unwrap_or_default();
+    for (group, named) in running {
+        end_programs(group, named.as_deref());
     }
 }
 
-/// On Linux: the group of programs a command starts, all ended together. (A program that leaves
-/// the group on purpose is not ended with it.)
+/// On Linux: the group of programs a command starts, all ended together. A program that leaves
+/// the process group (to keep running in the background) is still ended where the system keeps
+/// the command's programs in a named group (`named`); without that it is not.
 #[cfg(not(windows))]
 struct Job {
     group: i32,
+    named: Option<String>,
     ended: AtomicBool,
 }
 
@@ -634,11 +648,9 @@ impl Job {
     fn end(&self) {
         // Once only: afterwards the group's number may come to belong to other programs.
         // (Still in the list: Locruss closing has not ended it already.)
-        let listed = GROUPS.lock().is_ok_and(|mut g| g.iter().position(|x| *x == self.group).map(|i| g.swap_remove(i)).is_some());
+        let listed = GROUPS.lock().is_ok_and(|mut g| g.iter().position(|x| x.0 == self.group).map(|i| g.swap_remove(i)).is_some());
         if !self.ended.swap(true, Ordering::SeqCst) && listed {
-            unsafe {
-                libc::kill(-self.group, libc::SIGKILL);
-            }
+            end_programs(self.group, self.named.as_deref());
         }
     }
 }
@@ -717,10 +729,18 @@ fn start(proposal: &Proposal, internet: bool, memory: usize) -> Result<(std::pro
 #[cfg(not(windows))]
 fn start(proposal: &Proposal, internet: bool, memory: usize) -> Result<(std::process::Child, Job)> {
     use std::os::unix::process::CommandExt;
+    // (Named, so that all of it can be ended later: see `Job`.)
     #[cfg(target_os = "linux")]
-    let before = crate::linux::memory_cap(memory as u64).unwrap_or_default();
+    let (before, named) = match crate::linux::memory_cap(memory as u64) {
+        Some(cap) => {
+            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let name = format!("locruss-command-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+            (crate::linux::named(cap, &name), Some(name))
+        }
+        None => (Vec::new(), None),
+    };
     #[cfg(not(target_os = "linux"))]
-    let (before, _) = (Vec::new(), memory);
+    let (before, named, _) = (Vec::new(), None::<String>, memory);
     let mut cmd = command(proposal, internet, &before);
     // (What sets the limit finds the system's group manager through these two.)
     if !before.is_empty() {
@@ -746,9 +766,9 @@ fn start(proposal: &Proposal, internet: bool, memory: usize) -> Result<(std::pro
     let child = cmd.spawn().map_err(|e| anyhow::anyhow!("the command could not be started: {e}"))?;
     let group = child.id() as i32;
     if let Ok(mut groups) = GROUPS.lock() {
-        groups.push(group);
+        groups.push((group, named.clone()));
     }
-    let job = Job { group, ended: AtomicBool::new(false) };
+    let job = Job { group, named, ended: AtomicBool::new(false) };
     Ok((child, job))
 }
 
@@ -981,6 +1001,25 @@ mod tests {
         println!("TRIAL too much: code {:?} | problem {:?} | {}", out.code, out.problem, out.output.trim());
         let out = run(&propose(&root, "python3 -c \"x=bytearray(100*1024*1024);print(len(x))\"", "").unwrap(), false, limit, Duration::from_secs(60), &cancel).unwrap();
         println!("TRIAL within: code {:?} | problem {:?} | {}", out.code, out.problem, out.output.trim());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Developer trial: a program the command leaves running in the background, in a session of
+    /// its own, is ended with the command (where the system gives the command a group).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn trial_background_program() {
+        let (root, tmp) = project();
+        let cancel = AtomicBool::new(false);
+        let left = || std::process::Command::new("pgrep").args(["-f", "sleep 31337"]).output().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().count()).unwrap_or(99);
+        println!("TRIAL before: {} such programs", left());
+        let code = "import subprocess;subprocess.Popen(['sleep','31337'],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);print('left one running')";
+        let out = run(&propose(&root, &format!("python3 -c \"{code}\""), "").unwrap(), false, 300 * 1024 * 1024, Duration::from_secs(30), &cancel).unwrap();
+        println!("TRIAL command: code {:?} | {}", out.code, out.output.trim());
+        std::thread::sleep(Duration::from_millis(800));
+        println!("TRIAL after: {} such programs (0 = ended with the command) | limit in use: {}", left(), crate::linux::memory_cap(1 << 28).is_some());
+        let _ = std::process::Command::new("pkill").args(["-f", "sleep 31337"]).status();
         let _ = std::fs::remove_dir_all(tmp);
     }
 

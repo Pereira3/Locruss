@@ -194,6 +194,24 @@ pub fn memory_cap(bytes: u64) -> Option<Vec<OsString>> {
     tool.map(|tool| prefix(tool, bytes.max(64 * 1024 * 1024)))
 }
 
+/// Gives the group of programs that `memory_cap` makes a name (a letter, digits and dashes), so
+/// that `end_group` can end all of it later.
+pub fn named(mut cap: Vec<OsString>, name: &str) -> Vec<OsString> {
+    let at = cap.iter().position(|a| a == "--").unwrap_or(cap.len());
+    cap.insert(at, format!("--unit={name}").into());
+    cap
+}
+
+/// Ends every program still in a named group: also one that left the command's own process
+/// group (started to keep running in the background), which ending that group does not reach.
+pub fn end_group(name: &str) {
+    let Some(tool) = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter().find(|p| Path::new(p).is_file()) else { return };
+    let mut cmd = std::process::Command::new(tool);
+    cmd.args(["--user", "kill", "--signal=SIGKILL", "--kill-whom=all"]).arg(format!("{name}.scope"));
+    // (An error only says the group is gone already, which is the usual case.)
+    let _ = run_briefly(cmd, Duration::from_secs(5));
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
