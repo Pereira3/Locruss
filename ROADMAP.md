@@ -10,7 +10,7 @@ What is still to do, **most important first**. Finished work, and the decisions 
 | 1 | Known limits of what exists: attachments, images, web search | Open |
 | 2 | Security: residual risks | Documented |
 | 3 | **Coding coworker**: agent mode for a project folder (phase 5) | Steps 1 to 3 built |
-| 4 | Other platforms: **Linux first**, then macOS and phones (Android first) | Linux: a first version runs, with its sandbox, memory limits and self-update (see section 4) |
+| 4 | Other platforms: **Linux first**, then Android | Linux: a first version runs, with its sandbox, memory limits and self-update (see section 4) |
 | 5 | MCP tools: local files, other apps (phase 4b) | Lowest priority |
 
 ---
@@ -124,16 +124,16 @@ llama.cpp b13604: what is new there is off unless asked for, and Locruss asks fo
 
 ## 4. Other platforms — Linux next
 Locruss is released for Windows only; a first Linux version runs (below). Tauri (the app framework) supports
-Linux, macOS, Android and iOS, so the interface and most of the Rust code carry over; the work is in the
+Linux and Android, so the interface and most of the Rust code carry over; the work is in the
 Windows-specific parts:
 
 | Windows part | What it does | On other systems |
 |---|---|---|
-| Job objects | Ends the engines with Locruss; memory limits for the image engine, commands and the file reader | Linux: done (process groups, the system's program groups, `prlimit`); macOS: process groups + resource limits |
-| AppContainer sandbox (`sandbox.rs`) | Runs the engines and the file reader with no network and no access to the user's files | Linux: done with bubblewrap (`linux.rs`); macOS: App Sandbox |
-| DXGI (`hardware.rs`) | Detects GPUs and their memory | Linux: sysfs and `nvidia-smi`; macOS: Metal |
+| Job objects | Ends the engines with Locruss; memory limits for the image engine, commands and the file reader | Linux: done (process groups, the system's program groups, `prlimit`) |
+| AppContainer sandbox (`sandbox.rs`) | Runs the engines and the file reader with no network and no access to the user's files | Linux: done with bubblewrap (`linux.rs`) |
+| DXGI (`hardware.rs`) | Detects GPUs and their memory | Linux: sysfs and `nvidia-smi` |
 | ACLs (`paths.rs`) | Locks a data folder outside the profile to the user | `chmod 700` and ownership checks |
-| NSIS installer + updater | Installs and updates | Linux: an AppImage that updates itself, and a .deb; macOS: .dmg |
+| NSIS installer + updater | Installs and updates | Linux: an AppImage that updates itself, and a .deb |
 
 ### Linux — a first version runs (2026-12-22)
 Built and tried in **Ubuntu 24.04 under WSL** on the development PC, as an ordinary user.
@@ -170,34 +170,27 @@ Built and tried in **Ubuntu 24.04 under WSL** on the development PC, as an ordin
   - The engines are built for Ubuntu (chat: 22.04 or later; images: 24.04 or later). On a system with older
     libraries the engine's test at install fails with the reason.
 
-### macOS
-- Apple Silicon Macs are well suited: their unified memory works like a large built-in GPU (Metal), so 8B–30B
-  models run well on 16–64 GB Macs. llama.cpp publishes macOS (Metal) builds.
-- Distribution on macOS has Apple's own requirements (Gatekeeper); to be looked at when this work starts.
-- Downloaded engine programs must be signed or have the quarantine flag handled; building the engines into the app
-  (as on phones) may be simpler.
-
-### Phones (Android first, then iPhone) — researched 2026-12-06
+### Android phones — researched 2026-12-06
 - **Wanted:** the maintainer wants to run Locruss on an Android phone.
 - **Text (chat):** phones run small models well: **1–4B** parameters at 4-bit (e.g. Qwen3 1.7B/4B, Gemma 3 4B),
-  roughly 10–25 tokens/second on a recent high-end phone (Snapdragon 8 Gen 3 / Elite, Apple A17 Pro / A18), slower
+  roughly 10–25 tokens/second on a recent high-end phone (Snapdragon 8 Gen 3 / Elite), slower
   on mid-range. **7–8B** models fit only on phones with 12–16 GB of RAM, and are slow; the PC models (Qwen3 30B,
   gpt-oss 20B) are out of reach. Memory is tighter (the system closes apps that use too much), so stricter
   memory checks (roughly half the free RAM at most) and shorter context (4K–8K). Long answers heat the phone and
   drain the battery; it slows down after a few minutes. Reading images works with small vision models, slowly.
 - **Creating images:** only small models (**Stable Diffusion 1.5-class at 512×512**): seconds using the phone's AI
-  chip through vendor tools (Qualcomm AI Hub, Apple Core ML), minutes with stable-diffusion.cpp. Z-Image Turbo
+  chip through vendor tools (Qualcomm AI Hub), minutes with stable-diffusion.cpp. Z-Image Turbo
   (7–12 GB while working) does not fit. A later, optional step.
 - **What would change:**
-  - **Engines can't be downloaded and run as separate programs**: iPhone forbids it, and Android blocks running
-    programs downloaded into the app's folder. llama.cpp (later stable-diffusion.cpp) would be built **into the
+  - **Engines can't be downloaded and run as separate programs**: Android blocks running programs downloaded
+    into the app's folder. llama.cpp (later stable-diffusion.cpp) would be built **into the
     app** as a library; updating the engine means updating the app.
   - The Windows safety parts are replaced by the phone's own app sandbox; files are still only read when the user
     picks them (system file picker).
   - A phone-specific model catalog and recommendation (by RAM and chip), and a phone layout for the UI.
   - Downloads of several GB on mobile data: ask first, prefer Wi-Fi.
-  - iPhone apps can only be distributed through Apple's App Store; Android can start with an APK on GitHub.
-- **Suggested order:** Android text chat with small models → reading images → iPhone → image creation as an option
+  - Distribution can start with an APK on GitHub.
+- **Suggested order:** text chat with small models → reading images → image creation as an option
   for high-end phones.
 - The figures above are estimates from published tests, not measured with Locruss.
 

@@ -91,6 +91,7 @@
                   <button id="web-toggle" type="button" class="chip" aria-pressed="false" title="Web search is off: the AI only uses what it already knows. Click to let it search the internet.">🌐 Web</button>
                 </div>
                 <div class="composer-right">
+                  <button id="ctx-btn" type="button" class="ctx-btn hidden" aria-haspopup="dialog"><span class="ring" aria-hidden="true"></span><span class="pct"></span></button>
                   <button id="mic" type="button" class="mic-btn" aria-pressed="false" aria-label="Speech to text" title="Speech to text"></button>
                   <button id="send" class="btn primary send-btn" type="submit">Send</button>
                 </div>
@@ -208,6 +209,13 @@
               the AI writes is ever sent or run on its own.</p>
             <p class="muted small">While an answer arrives the chat follows it; scroll up to stop following, and use the
               ↓ button to return. Tips and errors about the message bar appear right above it, other messages in the top right corner; errors stay until you close them.</p>
+            <p><b>How full a chat is:</b> the AI has no memory of its own. With every message Locruss sends it the whole chat
+              again, and a model can only keep a fixed amount in view (its <i>context</i>). The small <b>%</b> button beside
+              the microphone shows how much of it this chat uses; click it to see where it went. When a chat is about three
+              quarters full, a note above the message box offers two ways on: <b>Continue in a new chat</b> (the AI writes a
+              summary and a new chat starts from it; this one stays as it is) or <b>Compact this chat</b> (the summary takes
+              the place of the older messages for the AI; you still see them all). Locruss does not start an answer there is
+              no room for, so an answer does not stop halfway: it tells you first, and your message stays in the box.</p>
             <p><b>Dictation:</b> set it up once in Setup → AI engines → Speech engine, then click the microphone in the message box, speak, and click it again.
               The text appears in the message box so you can check it before sending. Your voice never leaves this PC and the
               recording is not kept. The first time you are asked to allow the microphone; “Forget microphone permission” in that
@@ -376,6 +384,10 @@
     </main>
   </div>
 
+  <div id="ctx-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ctx-title"><div class="card ctx-card">
+    <div class="ctx-head"><h3 id="ctx-title">What the AI can keep in view of this chat</h3><button id="ctx-close" type="button" class="icon-btn" aria-label="Close" title="Close">✕</button></div>
+    <div id="ctx-body"></div>
+  </div></div>
   <div id="modal" class="modal hidden"><div class="card"><p id="modal-text"></p>
     <div class="actions"><button id="modal-cancel" class="btn">Cancel</button><button id="modal-ok" class="btn danger">OK</button></div></div></div>
   <div id="rebrand" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="rb-title"><div class="card">

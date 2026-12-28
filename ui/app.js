@@ -13,6 +13,8 @@ let micForgotten = false;       // a block was already forgotten once, with no r
 
 const ui = {
   overview: null,          // last result of `overview`
+  ctx: null,               // how full the open chat is (`context_report`)
+  ctxSeen: {},             // chat id -> the level of the "nearly full" note the user closed (1 or 2)
   status: { phase: "stopped", message: "" },
   progress: {},            // task -> { stage, received, total }
   chatId: null,            // open chat
@@ -2159,21 +2161,193 @@ $("#to-bottom").onclick = () => {
 function watchSize(el) { grow.observe(el); }
 
 /// `latest`: go to the newest message (another chat opened, or the user just sent something).
-/// A line above the message box when the chat has nearly filled what the model can keep in view.
+/// How full the chat is: the button beside the message box, the note above it from three quarters
+/// on, and the panel that says where the context went and offers to make room.
+const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const ctxK = (n) => (n < 10240 ? (n / 1024).toFixed(1) : Math.round(n / 1024)) + "K";
+const ctxShare = () => (ui.ctx?.size ? Math.min(1, ui.ctx.used / ui.ctx.size) : 0);
+let ctxAsked = 0;
 function renderCtxLine() {
+  const asked = ++ctxAsked;
+  const chatId = ui.chatId;
+  invoke("context_report", { chatId }).then((r) => { if (asked === ctxAsked && chatId === ui.chatId) { ui.ctx = r; renderCtx(); } }).catch(() => { if (asked === ctxAsked) { ui.ctx = null; renderCtx(); } });
+}
+
+function renderCtx() {
+  const share = ctxShare();
+  const pct = Math.round(share * 100);
+  const level = share >= 0.9 ? 2 : share >= 0.75 ? 1 : 0;
+  const btn = $("#ctx-btn");
+  // (Shown once there is something to measure against: the AI has run, and the chat exists.)
+  const shown = !!ui.ctx?.size && !!ui.chatId && !!ui.chat && (ui.chat.messages.length > 0 || !!ui.chat.summary);
+  btn.classList.toggle("hidden", !shown);
+  btn.classList.toggle("warn", level === 1);
+  btn.classList.toggle("full", level === 2);
+  btn.style.setProperty("--p", pct);
+  btn.querySelector(".pct").textContent = pct + "%";
+  const about = shown ? `This chat uses ${pct}% of what the AI can keep in view (${ctxK(ui.ctx.used)} of ${ctxK(ui.ctx.size)} tokens). Click to see where it went and how to make room.` : "";
+  btn.title = about;
+  btn.setAttribute("aria-label", about);
+
   const line = $("#ctx-line");
-  const stats = [...(ui.chat?.messages || [])].reverse().find((m) => m.stats?.contextUsed)?.stats;
-  // Measured against the size the AI runs with now (or ran with then, when it is stopped).
-  const size = ui.status?.ctxSize || stats?.contextSize || 0;
-  const share = stats && size ? stats.contextUsed / size : 0;
-  line.classList.toggle("hidden", share < 0.75);
-  line.classList.toggle("ctx-full", share >= 0.9);
-  if (share < 0.75) { line.replaceChildren(); return; }
-  const k = (n) => (n < 10240 ? (n / 1024).toFixed(1) : Math.round(n / 1024)) + "K";
-  const amount = `${k(Math.min(stats.contextUsed, size))} of ${k(size)} tokens`;
-  line.textContent = share >= 0.9
-    ? `⚠ This chat has almost filled what the AI can keep in view (${amount}). It may soon be unable to answer here: start a new chat, or choose a larger context size in Settings.`
-    : `This chat fills about ${Math.round(share * 100)}% of what the AI can keep in view (${amount}). For a new subject, start a new chat.`;
+  const hide = !shown || level === 0 || (ui.ctxSeen[ui.chatId] || 0) >= level;
+  line.classList.toggle("hidden", hide);
+  line.classList.toggle("ctx-full", level === 2);
+  line.replaceChildren();
+  if (hide) return;
+  const text = mk("div", "text");
+  const head = mk("b", "", level === 2 ? `This chat is almost full (${pct}%). ` : `This chat is ${pct}% full. `);
+  text.append(head, level === 2
+    ? "The AI can only keep a fixed amount of a chat in view, and this one has nearly used it up. Soon it will not be able to answer here. Make room now, so nothing is lost:"
+    : "The AI can only keep a fixed amount of a chat in view (its context), and everything in the chat counts: your messages, its answers, attached files. When it is full the AI can't answer here any more. You can move on without losing the thread:");
+  const acts = mk("div", "acts");
+  const go = mk("button", "btn small primary", "Continue in a new chat");
+  go.type = "button";
+  go.title = "The AI writes a summary of this chat and a new chat starts from it. This chat stays as it is.";
+  go.onclick = () => openCtx("new");
+  const compact = mk("button", "btn small", "Compact this chat");
+  compact.type = "button";
+  compact.title = "A summary takes the place of the older messages for the AI. You still see all of them.";
+  compact.onclick = () => openCtx("compact");
+  const how = mk("button", "btn small", "How does this work?");
+  how.type = "button";
+  how.onclick = () => openCtx();
+  const later = mk("button", "btn small", "Not now");
+  later.type = "button";
+  later.title = level === 2 ? "Hide this note" : "Hide this note (it returns when the chat is almost full)";
+  later.onclick = () => { ui.ctxSeen[ui.chatId] = level; renderCtx(); };
+  acts.append(go, compact, how, later);
+  line.append(text, acts);
+}
+
+/// The panel. `start`: "new" or "compact" begins that at once (the user chose it on the note).
+function openCtx(start) {
+  if (!ui.ctx?.size || !ui.chatId) return;
+  const body = $("#ctx-body");
+  const r = ui.ctx;
+  const share = ctxShare();
+  const pct = Math.round(share * 100);
+  body.replaceChildren();
+  const bar = mk("div", "ctx-bar" + (share >= 0.9 ? " full" : share >= 0.75 ? " warn" : ""));
+  const fill = document.createElement("i");
+  fill.style.width = Math.max(1, pct) + "%";
+  bar.append(fill);
+  const free = Math.max(0, r.size - r.used);
+  const nums = mk("div", "ctx-nums");
+  nums.append(mk("b", "", `${pct}% used`), ` · ${ctxK(r.used)} of ${ctxK(r.size)} tokens · ${ctxK(free)} free` + (r.measured ? "" : " (estimated: the AI has not answered here since)"));
+  body.append(bar, nums);
+
+  body.append(mk("h4", "", "Where it went"));
+  const parts = mk("div", "ctx-parts");
+  for (const p of r.parts) parts.append(mk("span", "", p.what), mk("span", "", ctxK(p.tokens)), mk("span", "", Math.round((p.tokens / r.size) * 100) + "%"));
+  parts.append(mk("span", "", "Free"), mk("span", "", ctxK(free)), mk("span", "", Math.round((free / r.size) * 100) + "%"));
+  body.append(parts);
+  body.append(mk("p", "muted small", "The split is an estimate. Web pages and project files the AI reads while answering also use room, but only during that answer; its thinking is not kept either."));
+
+  body.append(mk("h4", "", "How it works"));
+  body.append(mk("p", "", "The AI has no memory of its own. With every message, Locruss sends it the whole chat again, and a model can only keep a fixed amount in view at once: its context, counted in tokens (a token is about three quarters of a word). When the context is full, the AI cannot answer in this chat any more."));
+  body.append(mk("p", "", `Locruss does not start an answer there is no room for (it keeps about ${ctxK(r.answerRoom)} tokens free for one), so an answer does not stop halfway: you are told first, and your message stays in the box.`));
+
+  body.append(mk("h4", "", "Make room"));
+  const ready = ui.status.phase === "ready";
+  const way = (title, what, steps, label, kind, primary) => {
+    const box = mk("div", "ctx-way");
+    box.append(mk("b", "", title), mk("span", "", what));
+    const ol = document.createElement("ol");
+    for (const step of steps) ol.append(mk("li", "", step));
+    const b = mk("button", "btn small" + (primary ? " primary" : ""), label);
+    b.type = "button";
+    b.dataset.kind = kind;
+    b.onclick = () => makeRoom(kind);
+    box.append(ol, b);
+    return box;
+  };
+  body.append(
+    way("Continue in a new chat", "Best when the chat is long or moves to a new part of the work.", [
+      "The AI writes a summary of this chat: what you want, what was decided, what is still open.",
+      "A new chat opens that starts from that summary. This chat stays as it is, and you can come back to it.",
+      "Attached files are not carried over: attach again the ones you still need.",
+    ], "Continue in a new chat", "new", true),
+    way("Compact this chat", "Best to keep working here.", [
+      "The AI writes a summary of the earlier messages.",
+      "From then on it is sent the summary in their place, and the last question and answer as they are.",
+      "You still see every message. Details of older messages that the summary leaves out are no longer known to the AI.",
+    ], "Compact this chat", "compact", false),
+  );
+  if (!ready) body.append(mk("p", "muted small", "The AI is not running: start it first (the button at the top), since it writes the summary."));
+  else if (!r.canCompact) body.append(mk("p", "muted small", "This chat has no new messages to compact yet."));
+  body.append(mk("p", "muted small", "A third way: a larger context size in Settings (it uses more memory, and applies the next time the AI starts). Writing a summary takes up to a minute, and Stop ends it without changing anything."));
+  const live = mk("div", "ctx-live hidden");
+  live.id = "ctx-live";
+  body.append(live);
+  $("#ctx-modal").classList.remove("hidden");
+  ctxButtons();
+  $("#ctx-close").focus();
+  if (start && !body.querySelector(`.ctx-way button[data-kind="${start}"]`).disabled) makeRoom(start);
+}
+
+/// Whether the panel's two buttons can be used right now (also when an answer ends while it is open).
+function ctxButtons() {
+  const off = ui.status.phase !== "ready" || ui.generating || !ui.ctx;
+  document.querySelectorAll("#ctx-body .ctx-way button").forEach((b) => { b.disabled = off || !(b.dataset.kind === "new" ? ui.ctx.canContinue : ui.ctx.canCompact); });
+}
+
+const closeCtx = () => $("#ctx-modal").classList.add("hidden");
+$("#ctx-btn").onclick = () => openCtx();
+$("#ctx-close").onclick = closeCtx;
+$("#ctx-modal").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeCtx(); });
+$("#ctx-modal").addEventListener("keydown", (e) => { if (e.key === "Escape") closeCtx(); });
+
+/// Has the AI write the summary, then compacts the chat or opens the new one.
+async function makeRoom(kind) {
+  if (ui.generating || !ui.chatId) return;
+  const chatId = ui.chatId;
+  const live = $("#ctx-live");
+  live.classList.remove("hidden");
+  live.replaceChildren();
+  const status = mk("b", "", "The AI is reading the chat… ");
+  const stop = mk("button", "btn small", "Stop");
+  stop.type = "button";
+  stop.onclick = () => invoke("stop_generation");
+  const text = mk("div", "", "");
+  live.append(status, stop, text);
+  live.scrollIntoView({ block: "nearest" });
+  const channel = new Channel();
+  let thinking = false;
+  channel.onmessage = (ev) => {
+    if (ev.kind === "token") { status.textContent = "Writing the summary… "; text.textContent += ev.text; live.scrollTop = live.scrollHeight; }
+    else if (ev.kind === "reasoning" && !thinking) { thinking = true; status.textContent = "The AI is thinking about the summary… "; }
+  };
+  setGenerating(true);
+  try {
+    const id = await invoke("make_room", { chatId, newChat: kind === "new", onEvent: channel });
+    setGenerating(false);
+    closeCtx();
+    delete ui.ctxSeen[chatId];
+    await loadChats();
+    // (Another chat opened meanwhile stays open; the new or compacted one is in the list.)
+    if (ui.chatId === chatId) await showChat(id);
+    toast(kind === "new" ? "A new chat continues from the summary. The earlier chat is still in the list." : "This chat was compacted: the AI now works from a summary of its earlier part.");
+  } catch (err) {
+    setGenerating(false);
+    const why = String(err);
+    const said = why === "stopped" ? "Stopped: nothing was changed." : "The summary could not be written: " + why;
+    live.replaceChildren(mk("b", "", said));
+    // (The panel was closed meanwhile: said where it is seen.)
+    if ($("#ctx-modal").classList.contains("hidden") && why !== "stopped") hint(said, true);
+  }
+}
+
+/// Where a summary stands for the messages before it: said in the chat, with the summary to read.
+function summaryCard(summary) {
+  const card = mk("div", "summary-card");
+  card.append(summary.from
+    ? `This chat continues “${summary.from}”. The AI starts from a summary of that chat, not from its messages.`
+    : "The AI no longer sees the messages above as they are: it works from a summary of them (this chat was compacted). You still see them all.");
+  const details = document.createElement("details");
+  details.append(mk("summary", "", "Show the summary the AI was given"), mk("div", "sum-text", summary.text));
+  card.append(details);
+  return card;
 }
 
 function renderMessages(latest = false) {
@@ -2184,17 +2358,20 @@ function renderMessages(latest = false) {
   grow.disconnect();
   grow.observe(box); // the chat area itself changing size (window, message box) keeps the place too
   box.innerHTML = "";
-  if (!ui.chat || !ui.chat.messages.length) {
+  if (!ui.chat || (!ui.chat.messages.length && !ui.chat.summary)) {
     box.innerHTML = `<div class="welcome-chat"><div><div class="logo big"></div><h2>How can I help?</h2>
       <p>Everything you write stays on this PC.</p></div></div>`;
     $("#to-bottom").classList.add("hidden");
     return;
   }
-  ui.chat.messages.forEach((m) => {
+  const summary = ui.chat.summary;
+  ui.chat.messages.forEach((m, i) => {
+    if (summary && i === summary.upto) box.appendChild(summaryCard(summary));
     const el = messageEl({ ...m, chatId: ui.chatId });
     box.appendChild(el);
     watchSize(el);
   });
+  if (summary && summary.upto >= ui.chat.messages.length) box.appendChild(summaryCard(summary));
   if (scroller.stick) toBottom(); else box.scrollTop = keep;
   $("#to-bottom").classList.toggle("hidden", scroller.stick);
 }
@@ -2337,6 +2514,8 @@ $("#composer").onsubmit = async (e) => {
     renderMessages();
   } catch (err) {
     hint(String(err), true);
+    // No room for an answer: the panel that makes room opens with it.
+    if (!started && String(err).startsWith("This chat is full")) openCtx();
     if (!started) {
       // Refused before anything was saved (e.g. an image for a model that can't see): give the
       // message and its attachments back, so nothing is lost.
@@ -2745,6 +2924,7 @@ function setGenerating(on) {
   if (on) clearHint(); // a tip or error about the previous attempt
   $("#send").textContent = on ? "Stop" : "Send";
   $("#send").classList.toggle("stop", on);
+  ctxButtons();
   renderLock();
 }
 

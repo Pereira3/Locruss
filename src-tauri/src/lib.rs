@@ -1901,6 +1901,38 @@ fn set_chat_coding(state: State<AppState>, id: String, coding: bool) -> Res<()> 
     chats::set_coding(&state.paths()?, &id, coding).map_err(err)
 }
 
+/// For the context button beside the message box: how full the chat is, and with what.
+#[tauri::command]
+fn context_report(state: State<AppState>, chat_id: Option<String>) -> Res<chats::ContextReport> {
+    chats::context_report(&state.paths()?, &state.settings(), &state.server.status(), chat_id.as_deref()).map_err(err)
+}
+
+/// Makes room in a chat: `new_chat` false compacts it (a summary takes the place of its earlier
+/// messages for the AI), true continues it in a new chat from a summary. The loaded model writes
+/// the summary, streamed to the window; Stop ends it and changes nothing. Returns the chat to show.
+#[tauri::command]
+async fn make_room(state: State<'_, AppState>, chat_id: String, new_chat: bool, on_event: Channel<chats::ChatEvent>) -> Res<String> {
+    not_in_preview()?;
+    let paths = state.paths()?;
+    let cancel = state.begin_task(GENERATING).map_err(|e| busy_or(e, BUSY))?;
+    *state.generation.lock().unwrap() = Some(cancel.clone());
+    let result = async {
+        let status = state.server.status();
+        let Some(model) = status.model.clone().filter(|_| status.phase == Phase::Ready) else {
+            return Err("The AI is not running: start it first (the button at the top), then try again.".to_string());
+        };
+        if new_chat {
+            chats::continue_in_new(&paths, &state.local_http, &state.server, &model, &chat_id, &on_event, &cancel).await.map_err(err)
+        } else {
+            chats::compact(&paths, &state.local_http, &state.server, &model, &chat_id, &on_event, &cancel).await.map(|()| chat_id.clone()).map_err(err)
+        }
+    }
+    .await;
+    *state.generation.lock().unwrap() = None;
+    state.end_task(GENERATING);
+    result
+}
+
 #[tauri::command]
 fn export_chat(app: AppHandle, state: State<AppState>, id: String) -> Res<String> {
     let path = chats::export_markdown(&state.paths()?, &id).map_err(err)?;
@@ -2563,6 +2595,8 @@ pub fn run() {
             delete_chat,
             rename_chat,
             export_chat,
+            context_report,
+            make_room,
             send_message,
             switch_offer,
             pick_attachments,

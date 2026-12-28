@@ -92,7 +92,12 @@ Windows 10; the installer adds it only if it is missing.
   import or delete models (**Verify** re-checks a downloaded model's file).
 - **Settings:** data folders with their size (**Open** / **Delete all**), web search, theme (Gray, Dark or Light),
   context size, autostart. A
-  line above the message box says when a chat has nearly filled the context.
+  small **%** button beside the microphone shows how much of the model's context the chat uses; click it to see
+  where it went (your messages, the answers, attachments, Locruss's instructions). From three quarters full, a note
+  above the message box explains what is happening and offers two ways on: **Continue in a new chat** (the AI
+  writes a summary, a new chat starts from it, the old one stays) or **Compact this chat** (the summary takes the
+  place of the older messages for the AI; you still see them all). An answer is not started when there is no room
+  left to write it: Locruss says so first and keeps your message in the box.
 - **Dictation (optional):** after a one-time download in **Setup → AI engines → Speech engine**, click the microphone in the
   chat, speak, and click it again: what you said appears in the message box for you to check and send. Your
   voice is turned into text on this PC by whisper.cpp, which Locruss only ever runs inside the Windows sandbox

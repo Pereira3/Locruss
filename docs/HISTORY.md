@@ -14,6 +14,51 @@ because it records the design and security decisions behind each feature. Newest
 | 0.1.1 (released 2026-12-06; in-app update from 0.1.0 verified on another PC) | Attachments (files and images) read in an isolated sandbox; model roles (a model per task); creating images (stable-diffusion.cpp) with memory safeguards; coding chats with their own model and instructions; search across chats; tokens/second; model Verify; more security hardening; redesigned chat bar and Setup |
 | 0.1.0 | Engine install + recommendation, model download, memory/context safeguards, streaming chat, web search with prompt-injection defences, custom models from Hugging Face, signed in-app updates |
 
+## Not yet released (from 2026-12-28)
+
+### Context control: how full a chat is, and two ways to make room (2026-12-28)
+- **Why:** people trying Locruss had answers stop in the middle and lost the thread of the chat; the one-line
+  note above the message box (0.3.0) went unseen.
+- **A button beside the microphone** shows the share of the model's context the chat uses (a ring and a
+  percentage; amber from 75%, red from 90%). It opens a panel: used, free, **where it went** (Locruss's
+  instructions, the summary, your messages, attached documents and images, the answers), how the context works,
+  and the two ways to make room. The total is the engine's own count when it has answered; the split is an
+  estimate from lengths, brought in line with that count.
+- **The note from 75%** is now a box with the explanation and buttons (Continue in a new chat, Compact this
+  chat, How does this work?, Not now). Closed, it returns at 90% and after the next answer.
+- **Continue in a new chat:** the loaded model writes a summary (what the user wants, facts and decisions, what
+  was done, what is open), shown as it is written. A new chat, named "… (continued)", starts from it and keeps the
+  coding mode and project folder; the old chat is untouched. Attachments are not carried over.
+- **Compact this chat:** the same summary takes the place of the earlier messages in what the model is sent
+  (`Chat.summary`, with the number of messages it stands for). The last question and answer stay as they are,
+  unless they alone fill a quarter of the context. The user still sees every message; a card in the chat marks
+  where the summary stands and shows its text. Compacting again sums up the summary and what came after.
+- **The model gets the summary as an answer of its own** to a request for one, not as the user's or the system's
+  words: what it sums up includes answers that drew on web pages and files, and must not gain standing. The text
+  given to summarise is fenced, has the control words of chat models broken, and can't end its own block. Attached
+  files are named in it, not repeated, and the summariser is told that only the user's own words count as what
+  the user wants. A chat that read a project stays offline after either step.
+- **An answer is not started without room for it:** before a message is saved, Locruss works out what would be
+  left (the engine's count plus the new message) and refuses below an eighth of the context (at least 768, at
+  most 4096 tokens), with the reason; the message stays in the box and the panel opens.
+- **An answer the engine cuts at the end of the context says so**, with what to do, where before it simply ended.
+  This can still happen to one very long answer; it is no longer silent.
+- **Tried in the app** with a 4K context and Qwen3 30B: the button and note at 78% and 93%; the eighth message
+  refused before it started; compacting brought the chat from 93% to about 35%, and a fact from the first message
+  (a codename and a date) was still answered correctly, there and in the chat continued from it; an essay asked
+  to be very long ended with the note and a full meter.
+- **Reviewed** by an independent reviewer: nothing high, 3 medium, 9 low; all fixed but one low (a model that
+  thinks regardless can leave a short summary, which then says it was cut short). The medium ones:
+  - An answer cut off after reading web pages or project files marked the chat as 100% full, and the next message
+    was refused, though what was read is not kept. The chat's own count is stored now, and the note says which of
+    the two happened.
+  - Text from an attached file reached the summary without its fence, and so the later chat as the AI's own
+    notes: a file could plant "the user wants…". Files are now only named in what is summarised.
+  - The text to summarise could be longer than the context (Japanese and similar, where a token is about one
+    character; or hundreds of short messages), so making room failed exactly when needed. The length is now
+    taken from the engine's own count for the chat, the oldest messages are left out when even shortened ones
+    do not fit, and a failed attempt is tried once more with half.
+
 ## 0.3.0 (2026-12-16 to 2026-12-22)
 
 ### Linux: the engines' sandbox, memory limits and self-update; small fixes (2026-12-22)
