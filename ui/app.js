@@ -14,6 +14,7 @@ let micForgotten = false;       // a block was already forgotten once, with no r
 const ui = {
   overview: null,          // last result of `overview`
   ctx: null,               // how full the open chat is (`context_report`)
+  ctxLive: null,           // while an answer is written: { base, written } (see `ctxUsed`)
   ctxSeen: {},             // chat id -> the level of the "nearly full" note the user closed (1 or 2)
   status: { phase: "stopped", message: "" },
   progress: {},            // task -> { stage, received, total }
@@ -2165,7 +2166,10 @@ function watchSize(el) { grow.observe(el); }
 /// on, and the panel that says where the context went and offers to make room.
 const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const ctxK = (n) => (n < 10240 ? (n / 1024).toFixed(1) : Math.round(n / 1024)) + "K";
-const ctxShare = () => (ui.ctx?.size ? Math.min(1, ui.ctx.used / ui.ctx.size) : 0);
+// While an answer is written the figure moves with it: the engine's count at the last step, plus
+// the pieces written since (the engine sends the answer a token at a time).
+const ctxUsed = () => (ui.ctxLive ? ui.ctxLive.base + ui.ctxLive.written : ui.ctx?.used || 0);
+const ctxShare = () => (ui.ctx?.size ? Math.min(1, ctxUsed() / ui.ctx.size) : 0);
 let ctxAsked = 0;
 function renderCtxLine() {
   const asked = ++ctxAsked;
@@ -2185,9 +2189,12 @@ function renderCtx() {
   btn.classList.toggle("full", level === 2);
   btn.style.setProperty("--p", pct);
   btn.querySelector(".pct").textContent = pct + "%";
-  const about = shown ? `This chat uses ${pct}% of what the AI can keep in view (${ctxK(ui.ctx.used)} of ${ctxK(ui.ctx.size)} tokens). Click to see where it went and how to make room.` : "";
+  const about = !shown ? ""
+    : ui.ctxLive ? `The AI has ${pct}% of what it can keep in view in use right now (${ctxK(ctxUsed())} of ${ctxK(ui.ctx.size)} tokens), with what it reads and thinks while answering. That part is not kept, so the figure can drop when the answer ends.`
+    : `This chat uses ${pct}% of what the AI can keep in view (${ctxK(ui.ctx.used)} of ${ctxK(ui.ctx.size)} tokens). Click to see where it went and how to make room.`;
   btn.title = about;
   btn.setAttribute("aria-label", about);
+  if (ui.ctxLive) return; // the note above the message box waits for the answer's end
 
   const line = $("#ctx-line");
   const hide = !shown || level === 0 || (ui.ctxSeen[ui.chatId] || 0) >= level;
@@ -2461,6 +2468,7 @@ $("#composer").onsubmit = async (e) => {
     el.replaceChildren(...fresh.childNodes);
     if (asking) el.appendChild(asking);
     if (scroller.stick) toBottom();
+    renderCtx(); // the meter moves with the answer
   };
 
   const channel = new Channel();
@@ -2468,9 +2476,12 @@ $("#composer").onsubmit = async (e) => {
     if (ev.kind === "started") {
       started = true;
       if (ui.chatId !== ev.chatId) { ui.chatId = ev.chatId; loadChats(); }
-    } else if (ev.kind === "token") live.content += ev.text;
-    else if (ev.kind === "reasoning") live.reasoning += ev.text;
-    else if (ev.kind === "unsaid") live.content = live.content.slice(0, Math.max(0, live.content.length - ev.units));
+    } else if (ev.kind === "token") { live.content += ev.text; if (ui.ctxLive) ui.ctxLive.written += 1; }
+    else if (ev.kind === "reasoning") { live.reasoning += ev.text; if (ui.ctxLive) ui.ctxLive.written += 1; }
+    else if (ev.kind === "context") {
+      if (ui.ctxLive) { ui.ctxLive.base = ev.used; ui.ctxLive.written = 0; renderCtx(); }
+      return;
+    } else if (ev.kind === "unsaid") live.content = live.content.slice(0, Math.max(0, live.content.length - ev.units));
     else if (ev.kind === "aside") {
       // Written before looking at the project: not part of the answer.
       live.reasoning += (live.reasoning ? "\n\n" : "") + live.content.trim();
@@ -2505,6 +2516,7 @@ $("#composer").onsubmit = async (e) => {
     if (!frame) frame = requestAnimationFrame(paint);
   };
 
+  ui.ctxLive = { base: (ui.ctx?.used || 0) + Math.round((text.length * 2) / 7), written: 0 };
   setGenerating(true);
   try {
     const id = await invoke("send_message", { chatId: ui.chatId, text, attachments: files.map((f) => f.id), coding: ui.coding, keepLoaded, onEvent: channel });
@@ -2539,6 +2551,8 @@ $("#composer").onsubmit = async (e) => {
       try { ui.chat = await invoke("get_chat", { id: ui.chatId }); renderMessages(); } catch { await showChat(null); hint(String(err), true); }
     }
   } finally {
+    ui.ctxLive = null;
+    renderCtxLine(); // back to the chat's own figure
     setGenerating(false);
     loadChats();
   }

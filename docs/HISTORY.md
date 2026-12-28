@@ -24,6 +24,10 @@ because it records the design and security decisions behind each feature. Newest
   instructions, the summary, your messages, attached documents and images, the answers) and the two ways to make
   room. How the context works is explained in the Guide, which the panel and the note link to. The total is the engine's own count when it has answered; the split is an
   estimate from lengths, brought in line with that count.
+- **The meter moves while an answer is written:** it starts from the chat's figure plus the new message, counts
+  each token as it arrives, and is set to the engine's own count at the end of every step (`ChatEvent::Context`).
+  During an answer it includes what the AI reads and thinks, which is not kept, so it can drop when the answer
+  ends. Tried in the app: 180 → 637 while writing, 661 measured at the end.
 - **The note from 75%** is now a box with the explanation and buttons (Continue in a new chat, Compact this
   chat, How does this work?, Not now). Closed, it returns at 90% and after the next answer.
 - **Continue in a new chat:** the loaded model writes a summary (what the user wants, facts and decisions, what

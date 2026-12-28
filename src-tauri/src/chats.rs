@@ -392,6 +392,9 @@ pub enum ChatEvent {
     /// text: the window takes them out of the answer.
     Unsaid { units: usize },
     Done { chat_id: String },
+    /// How many tokens the model has in view now, counted by the engine at the end of a step of
+    /// the answer (with what it read and thought on the way): for the meter beside the message box.
+    Context { used: u64 },
     /// Another model is being loaded for this message (model roles), e.g. one that can see images.
     Switching { model: String, reason: String },
     /// Creating an image: what is happening, and how far along (0 to 1) when known.
@@ -1748,6 +1751,9 @@ async fn send_inner(
         let offered_tools = body.get("tools").cloned();
         let offered = offered_tools.is_some();
         let mut out = stream_round(http, &api_url, &api_key, body, channel, &cancel).await?;
+        if out.read_n > 0 {
+            let _ = channel.send(ChatEvent::Context { used: out.read_n + out.predicted_n });
+        }
         if history_n == 0 {
             history_n = out.read_n;
         }
