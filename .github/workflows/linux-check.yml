@@ -109,6 +109,20 @@ jobs:
             sed -e "s#profile locruss /usr/bin/locruss#profile locruss-check $PWD/target/debug/deps/locruss-*#" -e "s#<local/locruss>#<local/locruss-check>#" linux/apparmor-profile | sudo tee /etc/apparmor.d/locruss-check > /dev/null
             sudo apparmor_parser --replace /etc/apparmor.d/locruss-check; echo "the same profile for the test program: code $?"
             cargo test --lib --locked -- --ignored trial_linux_sandbox --nocapture 2>&1 | grep -E "TRIAL|panicked|test result"
+            # Which form of profile reaches the sandbox maker that the program starts.
+            sudo mkdir -p /opt/probe
+            for v in a b c; do
+              sudo cp /usr/bin/bash /opt/probe/locruss-probe-$v
+              case $v in
+                a) flags="flags=(unconfined)"; extra="" ;;
+                b) flags="flags=(default_allow)"; extra="" ;;
+                c) flags="flags=(unconfined)"; extra="/usr/bin/bwrap ix," ;;
+              esac
+              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile locruss-probe-%s /opt/probe/locruss-probe-%s %s {\n  userns,\n  %s\n}\n' $v $v "$flags" "$extra" | sudo tee /etc/apparmor.d/locruss-probe-$v > /dev/null
+              sudo apparmor_parser --replace /etc/apparmor.d/locruss-probe-$v 2>&1 | head -2
+              echo "form $v ($flags $extra): $(/opt/probe/locruss-probe-$v -c 'read -r l < /proc/self/attr/current; echo "itself: $l | what it starts: $(cat /proc/self/attr/current) | sandbox: $(bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true 2>&1 && echo allowed)"' 2>&1)"
+            done
+            echo "the test program's own profile: $(sudo aa-status 2>/dev/null | grep -c locruss-check) loaded"
             sudo sh linux/postrm.sh remove; echo "after removing: code $?, profile file: $(ls /etc/apparmor.d/locruss 2>&1 | tail -c 40), loaded: $(sudo aa-status 2>/dev/null | grep -c -E '^\s+locruss$')"
           } 2>&1 | note "${{ matrix.os }}: the sandbox with the profile"
         working-directory: src-tauri
@@ -166,6 +180,9 @@ jobs:
             cd /tmp/squashfs-root
             echo "libraries it does not find on this system:"
             missing_libs usr/bin "$PWD/usr/lib:$PWD/usr/lib/x86_64-linux-gnu:$PWD/usr/lib64" | sed 's/^/  /' | head -20
+            echo "encryption libraries it carries: $(ls usr/lib usr/lib/x86_64-linux-gnu 2>/dev/null | grep -E 'libssl|libcrypto' | tr '\n' ' ')"
+            echo "encryption libraries of this system: $(ls /usr/lib64 /usr/lib /usr/lib/x86_64-linux-gnu 2>/dev/null | grep -E '^lib(ssl|crypto)\.so' | sort -u | tr '\n' ' ')"
+            echo "packages with the older ones: $( (dnf -q repoquery --whatprovides 'libssl.so.3()(64bit)' 2>/dev/null; pacman -Ss '^openssl' 2>/dev/null | grep -E '^[a-z]+/'; apt-cache search --names-only '^libssl' 2>/dev/null) | head -6 | tr '\n' ' ')"
             echo "starting it for 25 seconds:"
             HOME=/tmp/home timeout 25 xvfb-run -a ./AppRun > /tmp/app.log 2>&1; code=$?
             if [ "$code" = 124 ]; then echo "  still running after 25 seconds: it starts"; else echo "  it ended by itself with code $code"; fi

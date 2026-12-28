@@ -207,7 +207,9 @@ pub fn named(mut cap: Vec<OsString>, name: &str) -> Vec<OsString> {
 pub fn end_group(name: &str) {
     let Some(tool) = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter().find(|p| Path::new(p).is_file()) else { return };
     let mut cmd = std::process::Command::new(tool);
-    cmd.args(["--user", "kill", "--signal=SIGKILL", "--kill-whom=all"]).arg(format!("{name}.scope"));
+    // (Every program in it, which is what this does unless told otherwise; the option that says
+    // so has a different name on older systems.)
+    cmd.args(["--user", "kill", "--signal=SIGKILL"]).arg(format!("{name}.scope"));
     // (An error only says the group is gone already, which is the usual case.)
     let _ = run_briefly(cmd, Duration::from_secs(5));
 }
